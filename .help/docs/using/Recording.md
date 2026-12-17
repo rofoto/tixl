@@ -9,7 +9,7 @@ A single click on the toolbar's **record button** captures both audio and IO dat
 
 ## Quick start
 
-1. Set the composition's **Syncing** mode to *Timeline* (Project Settings → Playback). Recording is disabled in Tapping mode because clips need a coherent playhead position.
+1. Set the composition's **Syncing** mode to *Timeline* (Composition Settings → Playback). Recording is disabled in Tapping mode because clips need a coherent playhead position.
 2. Click the **record button** on the right end of the timeline toolbar.
 3. Perform — play notes, twist knobs, send OSC, talk into the mic, whatever you'd do in a live set.
 4. Click record again to stop.
@@ -31,19 +31,19 @@ Two clips appear on the timeline at the bar you started recording. Hit play to r
 <project>/
   Assets/
     audio/
-      rec-007.wav
+      AudioRec-007.wav
     dataclips/
-      rec-007.data
+      DataRec-007.data
 ```
 
-The session index (`007`) is shared between audio and data within one recording so they pair up. A backup copy of each file also lands in `%APPDATA%\TiXL<version>\Recordings\` — useful if a project file gets damaged.
+The session index (`007`) is shared between audio and data within one recording so they pair up. While recording, files are staged in `%APPDATA%\TiXL<version>\Tmp\Recordings\`. When you stop, they are imported into `Assets/` and the staged copy is removed.
 
 ## Replaying
 
 The `LoadDataClip` op exposes the recorded data as a `DataClip` value on the graph. To drive `MidiInput` / `OscInput` ops from the recording, chain it through a **`SimulateIoData`** op:
 
 ```
-LoadDataClip(rec-007.data).Clip ─► SimulateIoData.Clips ─► Execute
+LoadDataClip(DataRec-007.data).Clip ─► SimulateIoData.Clips ─► Execute
 ```
 
 `SimulateIoData` dispatches recorded events through a parallel bus the input ops subscribe to. Replay works regardless of whether the original device is currently connected — `MidiInput` ops match by device name string, not by hardware presence.
@@ -72,7 +72,7 @@ The on-disk `.data` format is JSON, designed to be human-readable and tool-frien
 {
   "Version": 1,
   "Metadata": {
-    "TixlVersion": "4.5",
+    "TixlVersion": "4.3",
     "RecordedAtUtc": "2026-05-28T16:42:11.0123456Z"
   },
   "Channels": [

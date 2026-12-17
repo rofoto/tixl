@@ -23,6 +23,13 @@ internal sealed class HasTimeChanged : Instance<HasTimeChanged>
         // Support double evaluation of animated outputs 
         if (Playback.FrameCount == _lastFrameUpdate)
         {
+            // A repeated pass of the same frame (motion blur, cube map faces) must not report the advance a second time.
+            if ((Modes)Mode.GetValue(context) == Modes.DidAdvancedWithMotionBlur
+                && context.RenderPass.IsRepeatOfFrame)
+            {
+                HasChanged.Value = false;
+            }
+
             return;
         }
         _lastFrameUpdate = Playback.FrameCount;
@@ -77,17 +84,9 @@ internal sealed class HasTimeChanged : Instance<HasTimeChanged>
                 break;
 
             case Modes.DidAdvancedWithMotionBlur:
-                if (context.IntVariables.TryGetValue("__MotionBlurPass", out var pass))
+                if (context.RenderPass.IsRepeatOfFrame)
                 {
-                    if (pass == 0)
-                    {
-                        hasChanged = wasAdvanced;
-                            
-                    }
-                    else
-                    {
-                        wasAdditionalMotionBlurPass = true;
-                    }
+                    wasAdditionalMotionBlurPass = true;
                 }
                 else
                 {

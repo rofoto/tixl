@@ -48,7 +48,7 @@ internal sealed partial class AssetLibrary
             ImGui.SameLine();
             var toolItemState = _state.ActiveTypeFilters.Count > 0
                                     ? CustomComponents.ButtonStates.NeedsAttention
-                                    : CustomComponents.ButtonStates.Emphasized;
+                                    : CustomComponents.ButtonStates.Default;
 
             if (CustomComponents.IconButton(Icon.Settings2, Vector2.Zero, toolItemState))
             {
@@ -136,7 +136,7 @@ internal sealed partial class AssetLibrary
             ImGui.PushStyleColor(ImGuiCol.HeaderActive, Color.Transparent.Rgba);
 
             var containsTargetFile = ContainsTargetFile(folder);
-            if (_expandToFileTriggered && containsTargetFile)
+            if (_expandToFileTriggered && containsTargetFile || IsOnRevealPath(folder))
             {
                 ImGui.SetNextItemOpen(true);
             }
@@ -147,11 +147,14 @@ internal sealed partial class AssetLibrary
 
             // Draw the actual folder item
             ImGui.PushFont(isCurrentCompositionPackage ? Fonts.FontBold : Fonts.FontNormal);
-            var isOpen = ImGui.TreeNodeEx(folderName);
+            var isOpen = CustomComponents.BeginTreeNode(folderName);
             ImGui.PopFont();
             ImGui.PopStyleColor(3);
 
             CustomComponents.DrawHoverHighlightOnLastItem();
+
+            if (CanBeMoved(folder))
+                DragAndDropHandling.HandleDragSourceForLastItem(DragAndDropHandling.DragTypes.AssetFolder, folder.Address);
 
             if (isLinkMountRoot)
             {
@@ -184,12 +187,13 @@ internal sealed partial class AssetLibrary
 
             HandleDropFilesIntoFolder(folder);
             HandleDropAssetsIntoFolder(folder);
+            HandleDropFolderIntoFolder(folder);
 
             _folderForMenu = folder;
             CustomComponents.ContextMenuForItem(() =>
             {
                 CustomComponents.StylizedText(folder.Name, Fonts.FontSmall, UiColors.TextMuted);
-                if (CustomComponents.DrawMenuItem(_openFolderInExplorerId, "Open in Explorer", reserveIconColumn: false))
+                if (CustomComponents.DrawMenuItem(_openFolderInExplorerId, PlatformNames.OpenInFileBrowser, reserveIconColumn: false))
                 {
                     if (!string.IsNullOrEmpty(_folderForMenu.AbsolutePath))
                     {
@@ -247,7 +251,7 @@ internal sealed partial class AssetLibrary
             {
                 DrawFolderContent(folder);
                 _state.TreeHandler.FlagLastItemWasVisible();
-                ImGui.TreePop();
+                CustomComponents.EndTreeNode();
             }
             else
             {
@@ -301,6 +305,13 @@ internal sealed partial class AssetLibrary
         var windowTop = ImGui.GetWindowPos().Y;
         var windowBottom = windowTop + ImGui.GetWindowSize().Y;
         return ImGui.GetItemRectMin().Y >= windowTop && ImGui.GetItemRectMax().Y <= windowBottom;
+    }
+
+    private static bool IsOnRevealPath(AssetFolder folder)
+    {
+        return _state.RevealAddress != null
+               && !string.IsNullOrEmpty(folder.Address)
+               && _state.RevealAddress.StartsWith(folder.Address, StringComparison.Ordinal);
     }
 
     private static bool ContainsTargetFile(AssetFolder folder)
@@ -422,6 +433,12 @@ internal sealed partial class AssetLibrary
                 ImGui.SetScrollHereY(0.5f);
             }
 
+            if (_state.RevealAddress != null && string.Equals(asset.Address, _state.RevealAddress, StringComparison.Ordinal))
+            {
+                _state.RevealAddress = null;
+                ImGui.SetScrollHereY(0.5f);
+            }
+
             CustomComponents.ContextMenuForItem(drawMenuItems: () =>
             {
                 if (CustomComponents.DrawMenuItem(_editExternallyId, "Edit Externally", reserveIconColumn: false))
@@ -433,7 +450,7 @@ internal sealed partial class AssetLibrary
                     }
                 }
 
-                if (CustomComponents.DrawMenuItem(_revealAssetInExplorerId, "Reveal in Explorer", reserveIconColumn: false))
+                if (CustomComponents.DrawMenuItem(_revealAssetInExplorerId, PlatformNames.RevealInFileBrowser, reserveIconColumn: false))
                 {
                     var absolutePath = asset.FullPath;
 

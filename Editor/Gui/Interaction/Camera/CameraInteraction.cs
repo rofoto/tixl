@@ -1,9 +1,11 @@
 #nullable enable
 using ImGuiNET;
+using T3.Editor.App.Gestures;
 using T3.Core.Animation;
+using T3.Core.Operator;
 using T3.Core.Operator.Interfaces;
 using T3.Core.Utils;
-using T3.Core.Utils.Geometry;
+using T3.Core.Utils.Math3d;
 using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.Interaction.TransformGizmos;
 using T3.Editor.Gui.Styling;
@@ -19,8 +21,19 @@ internal sealed class CameraInteraction
 {
     internal static ICameraManipulator[] ManipulationDevices = [];
 
+    /// <summary>
+    /// Called by a panel drawn over a 3d view while the mouse is over it, before the camera is updated, so scrolling,
+    /// dragging or typing there doesn't steer the camera.
+    /// </summary>
+    internal static void ClaimMouseForPanel()
+    {
+        _frameMouseWasClaimedByPanel = ImGui.GetFrameCount();
+    }
+
     internal void Update(ICamera? camera, bool allowCameraInteraction)
     {
+        TrackWhereDragsStarted();
+
         if (camera == null)
             return;
         
@@ -32,11 +45,21 @@ internal sealed class CameraInteraction
             camera.CameraPosition = _intendedSetup.Position;
         }
         
+        // Writing into an animated camera sets a key at the current time, so any damping or sliding
+        // that outlives a time change would leave a key on every frame the time moves on.
+        var timeInBars = Playback.Current.TimeInBars;
+        var animationTimeChanged = timeInBars != _lastTimeInBars;
+        _lastTimeInBars = timeInBars;
+        if (animationTimeChanged && IsAnimated(camera))
+        {
+            StopAndSyncTo(camera);
+            return;
+        }
+
         var cameraNodeModified = !_smoothedSetup.Matches(camera) && !_intendedSetup.Matches(camera);
         if (cameraNodeModified)
         {
-            _intendedSetup.SetTo(camera);
-            _smoothedSetup.SetTo(camera);
+            StopAndSyncTo(camera);
             return;
         }
 
@@ -47,9 +70,7 @@ internal sealed class CameraInteraction
         var cameraSwitched = camera != _lastCameraNode;
         if (cameraSwitched)
         {
-            _intendedSetup.SetTo(camera);
-            _smoothedSetup.SetTo(camera);
-            _moveVelocity = Vector3.Zero;
+            StopAndSyncTo(camera);
             _lastCameraNode = camera;
         }
 
@@ -84,9 +105,21 @@ internal sealed class CameraInteraction
 
     public void SetView(ICamera camera)
     {
+        StopAndSyncTo(camera);
+    }
+
+    private void StopAndSyncTo(ICamera camera)
+    {
         _moveVelocity = Vector3.Zero;
+        _orbitVelocity = Vector2.Zero;
         _intendedSetup.SetTo(camera);
         _smoothedSetup.SetTo(camera);
+    }
+
+    private static bool IsAnimated(ICamera camera)
+    {
+        return camera is Instance { Parent: not null } instance
+               && instance.Parent.Symbol.Animator.IsInstanceAnimated(instance);
     }
 
     private bool ComputeSmoothMovement(bool isInteracting)
@@ -138,12 +171,21 @@ internal sealed class CameraInteraction
 
     private bool ManipulateCameraByMouse()
     {
-        if (!ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByPopup | ImGuiHoveredFlags.ChildWindows))
+        if (!IsViewHovered())
             return false;
 
         var modified = false;
-        modified |= HandleMouseWheel();
-        if (ImGui.IsMouseDragging(ImGuiMouseButton.Left))
+        if (PointerGestures.PansWithScroll)
+        {
+            modified |= HandleTrackpadScroll();
+        }
+        else
+        {
+            modified |= HandleMouseWheel();
+        }
+
+        modified |= HandlePinch();
+        if (IsDraggingFromInside(ImGuiMouseButton.Left))
         {
             if (ImGui.GetIO().KeyAlt)
             {
@@ -164,16 +206,41 @@ internal sealed class CameraInteraction
                 }
             }
         }
-        else if (ImGui.IsMouseDragging(ImGuiMouseButton.Right) && !CustomComponents.IsDragScrolling && !ScalableCanvas.IsAnyCanvasDragged)
+        else if (IsDraggingFromInside(ImGuiMouseButton.Right) && !CustomComponents.IsDragScrolling && !ScalableCanvas.IsAnyCanvasDragged)
         {
             modified |= Pan();
         }
-        else if (ImGui.IsMouseDragging(ImGuiMouseButton.Middle))
+        else if (IsDraggingFromInside(ImGuiMouseButton.Middle))
         {
             modified |= LookAround();
         }
 
         return modified;
+    }
+
+    /// <summary>
+    /// Remembers for each button whether it was pressed over this view. A drag that started elsewhere, like moving an
+    /// operator in the graph, must not steer the camera when it passes over the output.
+    /// </summary>
+    private void TrackWhereDragsStarted()
+    {
+        var isHovered = IsViewHovered();
+        for (var buttonIndex = 0; buttonIndex < _dragStartedInView.Length; buttonIndex++)
+        {
+            if (ImGui.IsMouseClicked((ImGuiMouseButton)buttonIndex))
+                _dragStartedInView[buttonIndex] = isHovered;
+        }
+    }
+
+    private static bool IsViewHovered()
+    {
+        return ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByPopup | ImGuiHoveredFlags.ChildWindows)
+               && _frameMouseWasClaimedByPanel != ImGui.GetFrameCount();
+    }
+
+    private bool IsDraggingFromInside(ImGuiMouseButton button)
+    {
+        return _dragStartedInView[(int)button] && ImGui.IsMouseDragging(button);
     }
 
     private bool HandleMouseWheel()
@@ -232,6 +299,53 @@ internal sealed class CameraInteraction
         return true;
     }
 
+    /**
+     * Two fingers orbit like a left drag; Shift pans, Alt zooms and Ctrl looks around, so a trackpad needs no buttons.
+     */
+    private bool HandleTrackpadScroll()
+    {
+        // Includes the glide after a flick, so the view keeps turning for a moment without input.
+        var panInPixels = PointerGestures.PanDelta;
+        if (panInPixels.LengthSquared() < 0.0001f)
+            return false;
+
+        // The direction a drag would take, so the scene follows the fingers as the graph canvas does.
+        var dragDelta = new Vector2(-panInPixels.X, panInPixels.Y);
+        var io = ImGui.GetIO();
+        if (io.KeyCtrl)
+        {
+            LookAroundByPixels(dragDelta);
+        }
+        else if (io.KeyAlt)
+        {
+            var viewDistance = _intendedSetup.Position - _intendedSetup.Target;
+            _intendedSetup.Position = _intendedSetup.Target + viewDistance * MathF.Exp(dragDelta.Y * TrackpadZoomPerPixel);
+            _manipulatedByMouseWheel = true;
+        }
+        else if (io.KeyShift)
+        {
+            PanByPixels(dragDelta);
+        }
+        else
+        {
+            ApplyOrbitVelocity(new Vector2(-dragDelta.X, dragDelta.Y) * TrackpadOrbitRadiansPerPixel);
+        }
+
+        return true;
+    }
+
+    private bool HandlePinch()
+    {
+        var zoomFactor = PointerGestures.ZoomFactor;
+        if (zoomFactor == 1)
+            return false;
+
+        var viewDistance = _intendedSetup.Position - _intendedSetup.Target;
+        _intendedSetup.Position = _intendedSetup.Target + viewDistance / zoomFactor;
+        _manipulatedByMouseWheel = true;
+        return true;
+    }
+
     private bool LookAround()
     {
         if (!ImGui.IsWindowHovered())
@@ -241,67 +355,30 @@ internal sealed class CameraInteraction
         if (dragDelta.Length() == 0)
             return false;
 
-        var factorX = -dragDelta.X * CameraInteractionParameters.RotateMouseSensitivity * 1.5f;
-        var factorY = dragDelta.Y * CameraInteractionParameters.RotateMouseSensitivity * 1.5f;
-        var rotAroundY = Matrix4x4.CreateFromAxisAngle(_viewAxis.Up, factorX);
-        var rotAroundX = Matrix4x4.CreateFromAxisAngle(_viewAxis.Left, factorY);
-        var rot = Matrix4x4.Multiply(rotAroundX, rotAroundY);
-        
-        var viewDir2 = new Vector4(_intendedSetup.Target - _intendedSetup.Position, 0);
-        var length = viewDir2.Length();
-        
-        var viewDirRotated = Vector4.Transform(viewDir2, rot);
-        viewDirRotated = Vector4.Normalize(viewDirRotated) * length;
-
-        var newTarget = _intendedSetup.Position + new Vector3(viewDirRotated.X, viewDirRotated.Y, viewDirRotated.Z);
-        _intendedSetup.Target = newTarget;
+        LookAroundByPixels(dragDelta);
         return true;
     }
 
+    private void LookAroundByPixels(Vector2 dragDelta)
+    {
+        var yawLeft = -dragDelta.X * CameraInteractionParameters.RotateMouseSensitivity * 1.5f;
+        var pitchUp = -dragDelta.Y * CameraInteractionParameters.RotateMouseSensitivity * 1.5f;
+        _intendedSetup.LookAround(yawLeft, pitchUp);
+    }
+
+    /// <summary>
+    /// Turns the camera around its target: X turns the view left, Y down (as the drag directions are). Stops at the
+    /// poles instead of flipping over.
+    /// </summary>
     private void ApplyOrbitVelocity(Vector2 orbitVelocity)
     {
+        _intendedSetup.Orbit(orbitVelocity.X, -orbitVelocity.Y);
+
+        // Speed adjusted with the wheel moves the pivot along with it, so orbiting stays proportional to the speed
         if (UserSettings.Config.AdjustCameraSpeedWithMouseWheel)
         {
-            var rotAroundX = Matrix4x4.CreateFromAxisAngle(_viewAxis.Left, orbitVelocity.Y);
-            var rotAroundY = Matrix4x4.CreateFromAxisAngle(_viewAxis.Up, orbitVelocity.X);
-            var rot = Matrix4x4.Multiply(rotAroundX, rotAroundY);
-
-            // The following was an attempt to offset rotation target with cameraSpeed.
-            // This approach had too many side effects. I'm leaving it here for reference...
-            //
-            // var view = _intendedSetup.Target - _intendedSetup.Position;
-            // var viewLength = view.Length();
-            // var viewDirection = view / viewLength;
-            //
-            // var rotatedViewDir = Vector3.Transform(viewDirection, rot);
-            //
-            // var tempTarget = _intendedSetup.Position + viewDirection * UserSettings.Config.CameraSpeed * 3;
-            // _intendedSetup.Position = tempTarget - rotatedViewDir  * UserSettings.Config.CameraSpeed * 3;
-            // _intendedSetup.Target = _intendedSetup.Position + rotatedViewDir * viewLength;
-
-            var viewDir = _intendedSetup.Target - _intendedSetup.Position;
-            var viewDirLength = viewDir.Length();
-            viewDir /= viewDirLength;
-
-            var newViewDir = Vector3.Transform(viewDir, rot);
-            var newViewVector = newViewDir * viewDirLength;
-            _intendedSetup.Position = _intendedSetup.Target - newViewVector;
-
-            _intendedSetup.Target = _intendedSetup.Position + newViewDir * UserSettings.Config.CameraSpeed * GraphicsMath.DefaultCameraDistance;
-        }
-        else
-        {
-            var viewDir = new Vector4(_intendedSetup.Target - _intendedSetup.Position, 1);
-            var viewDirLength = viewDir.Length();
-            viewDir /= viewDirLength;
-
-            var rotAroundX = Matrix4x4.CreateFromAxisAngle(_viewAxis.Left, orbitVelocity.Y);
-            var rotAroundY = Matrix4x4.CreateFromAxisAngle(_viewAxis.Up, orbitVelocity.X);
-            var rot = Matrix4x4.Multiply(rotAroundX, rotAroundY);
-
-            var newViewDir = Vector4.Transform(viewDir, rot);
-            newViewDir = Vector4.Normalize(newViewDir);
-            _intendedSetup.Position = _intendedSetup.Target - new Vector3(newViewDir.X, newViewDir.Y, newViewDir.Z) * viewDirLength;
+            var viewDirection = Vector3.Normalize(_intendedSetup.Target - _intendedSetup.Position);
+            _intendedSetup.Target = _intendedSetup.Position + viewDirection * UserSettings.Config.CameraSpeed * GraphicsMath.DefaultCameraDistance;
         }
     }
 
@@ -314,6 +391,12 @@ internal sealed class CameraInteraction
         if (dragDelta.Length() == 0)
             return false;
 
+        PanByPixels(dragDelta);
+        return false;
+    }
+
+    private void PanByPixels(Vector2 dragDelta)
+    {
         var factorX = dragDelta.X / CameraInteractionParameters.RenderWindowHeight;
         var factorY = dragDelta.Y / CameraInteractionParameters.RenderWindowHeight;
 
@@ -323,17 +406,17 @@ internal sealed class CameraInteraction
 
         _intendedSetup.Position += delta;
         _intendedSetup.Target += delta;
-        return false;
     }
 
     private bool ManipulateCameraByKeyboard()
     {
-        if (!ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) || ImGui.GetIO().KeyCtrl)
+        if (!IsViewHovered() || ImGui.GetIO().KeyCtrl)
             return false;
 
         if (!ImGui.IsWindowFocused(ImGuiFocusedFlags.ChildWindows))
             return false;
-        
+
+        KeyActionHandling.ClaimCameraKeys();
 
         var acc = CameraInteractionParameters.CameraAcceleration * UserSettings.Config.CameraSpeed * _deltaTime * 60;
         var wasModified = false;
@@ -402,8 +485,10 @@ internal sealed class CameraInteraction
         {
             ViewDistance = camera.CameraTarget - camera.CameraPosition;
 
+            // Roll is in degrees and turns the camera's up against the view direction, as in CameraDefinition
             var worldUp = Vector3.UnitY;
-            var rolledUp = Vector3.Normalize(Vector3.Transform(worldUp, Matrix4x4.CreateFromAxisAngle(ViewDistance, camera.CameraRoll)));
+            var viewDirection = Vector3.Normalize(ViewDistance);
+            var rolledUp = Vector3.Normalize(Vector3.Transform(worldUp, Matrix4x4.CreateFromAxisAngle(viewDirection, -camera.CameraRoll * MathUtils.ToRad)));
 
             Left = Vector3.Normalize(Vector3.Cross(rolledUp, ViewDistance));
             Up = Vector3.Normalize(Vector3.Cross(ViewDistance, Left));
@@ -421,6 +506,12 @@ internal sealed class CameraInteraction
     private readonly CameraSetup _smoothedSetup = new();
     private readonly CameraSetup _intendedSetup = new();
 
+    /** A quarter gentler than a left drag, which felt too twitchy under two fingers. */
+    private const float TrackpadOrbitRadiansPerPixel = 0.006f;
+
+    /** Exponential, so each swipe zooms by the same ratio however far away the target is. */
+    private const float TrackpadZoomPerPixel = 0.005f;
+
     private static float FrameDurationFactor => ImGui.GetIO().DeltaTime;
     private bool _manipulatedByMouseWheel;
     private bool _manipulatedByKeyboard;
@@ -428,5 +519,10 @@ internal sealed class CameraInteraction
     private Vector3 _moveVelocity;
     private Vector2 _orbitVelocity;
     private ICamera? _lastCameraNode;
+    private double _lastTimeInBars;
+
+    /** Indexed by <see cref="ImGuiMouseButton"/>: left, right, middle. */
+    private readonly bool[] _dragStartedInView = new bool[3];
     private float _deltaTime;
+    private static int _frameMouseWasClaimedByPanel = -1;
 }

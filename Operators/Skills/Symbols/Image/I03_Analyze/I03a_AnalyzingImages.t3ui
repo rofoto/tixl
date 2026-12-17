@@ -5,22 +5,44 @@
   "InputUis": [],
   "SymbolChildUis": [
     {
-      "ChildId": "1b5775db-491d-4b25-8ed8-976ea05cf57c"/*Text*/,
+      "ChildId": "23907bc2-7f48-4179-8015-06318bda5530",
+      "SymbolName": "Lib.image.generate.basic.LinearGradient",
       "SectionId": "7b530688-1b9b-489c-bddf-a300b96f9bcb",
       "Position": {
-        "X": 1244.7633,
-        "Y": 2141.3435
+        "X": 1210.0681,
+        "Y": 2147.4812
       }
     },
     {
-      "ChildId": "797196f5-7f64-4511-a0b0-5e7177478973"/*Text*/,
+      "ChildId": "471dbc39-6bac-4ba5-ad32-9f043f0b5ea2",
+      "SymbolName": "Lib.image.analyze.ImageLevels",
+      "SectionId": "7b530688-1b9b-489c-bddf-a300b96f9bcb",
       "Position": {
-        "X": 1366.8816,
-        "Y": 1568.3276
+        "X": 1210.0681,
+        "Y": 2182.4812
       }
     },
     {
-      "ChildId": "e8a5b4db-2296-4c5e-8520-04f73167834d"/*DrawQuiz*/,
+      "ChildId": "5476bcea-1127-4222-aa0b-2415437bf4c8",
+      "SymbolName": "Lib.image.analyze.ImageLevels",
+      "Position": {
+        "X": 1188.5825,
+        "Y": 1837.5037
+      },
+      "SnapshotGroupIndex": "1"
+    },
+    {
+      "ChildId": "723bfd26-4395-4c56-ba12-fbfb1cee0963",
+      "SymbolName": "Lib.image.generate.basic.LinearGradient",
+      "Position": {
+        "X": 1188.5825,
+        "Y": 1759.5708
+      },
+      "SnapshotGroupIndex": "1"
+    },
+    {
+      "ChildId": "b144cb5c-2478-4ae3-8a0a-fdbbdc74f146",
+      "SymbolName": "Lib.flow.skillQuest.ImageQuiz",
       "Position": {
         "X": 1693.2708,
         "Y": 1786.6185

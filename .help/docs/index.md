@@ -16,7 +16,7 @@ Learning TiXL is designed to be straightforward. Interactive tutorials guide you
 
 ### Requirements
 
-TiXL currently runs on Windows and performs best on systems with a dedicated graphics card. While it is possible to run it on [Linux](/install/InstallLinux.md) and [macOS](/install/InstallMacOS.md) through emulation, native versions for these platforms are in development.
+TiXL currently runs on Windows and performs best on systems with a dedicated graphics card. A native [Linux](/install/InstallLinux.md) version is available as a preview. On [macOS](/install/InstallMacOS.md) it runs through emulation while a native version is in development.
 
 [Installation on Windows](/install/Installation.md) is simple: download the installer, run it, and launch TiXL.
 
@@ -68,7 +68,7 @@ ___
 Day-to-day reference: UI windows, graphs, connecting data, exporting, and live-use workflows.
 
 - **Timeline and media:** [Timeline](using/Timeline.md) · [Export videos and image sequences](using/ExportVideos.md) · [Export as a standalone executable](using/ExportExecutables.md)
-- **Presets and performance:** [Presets and snapshots](using/PresetsAndSnapshots.md) · [Live performances](using/LivePerformances.md) · [Sharing example projects](using/SharingExampleProjects.md)
+- **Presets and performance:** [Presets and snapshots](using/PresetsAndSnapshots.md) · [Live performances](using/LivePerformances.md) · [Output Setup](using/OutputSetup.md) · [Sharing example projects](using/SharingExampleProjects.md)
 - **Rendering and perf:** [Real-time rendering](using/RealtimeRendering.md) · [Optimizing performance](using/OptimizingRenderingPerformance.md) · [Remove static background](using/RemoveStaticBackground.md)
 - **Connecting data:** [Sending and receiving OSC](using/OSC.md) · [ArtNet / DMX](using/ArtnetAndDMX.md)
 - **General:** [Keyboard shortcuts](using/KeyboardShortcuts.md) · [Backups](using/Backups.md) · [FAQ](using/FAQ.md) · [FAQ: building content](using/FaqBuildingContent.md)
@@ -87,4 +87,8 @@ Every operator in the `Lib.*` namespace has a reference page generated from its 
 
 ## [Contributing](contributing/README.md)
 
-Docs, bug reports, and contributing to TiXL itself — entry points and where developer docs live.
+Why contributions matter and how to get started — from bug reports to pull requests.
+
+- [Documentation structure](contributing/DocumentationStructure.md) — manual, operator reference, embedded help, examples, Skill Quest, videos, wiki: what lives where and how it is built.
+- [Code structure](contributing/CodeStructure.md) — the repository layout and where to find what.
+- [Style conventions](contributing/StyleConventions.md) — writing, wiki, operator description, UI label and code conventions.

@@ -1,6 +1,9 @@
 # Audio processing graph — clips as reference-emitting operators
 
-Supersedes the "audio clips as data" direction of [`Plan_TimelineAudioClips.md`](Plan_TimelineAudioClips.md). That plan's Phases A–C (the `TimelineAudioClip` payload shape, native-rate playback, N-clip engine) are **kept and reused**; its Phases D–F (rebuild a parallel non-op editing/render path, delete the `[AudioClip]` op) are **cancelled** — this plan goes the other way and makes the op canonical.
+**Status (2026-10-31):** Shipped and committed on both branches: buses, FX ops, ducking, level metering, clip migration, Player support.
+Left: `[BlendAudio]`/`[MixAudio]`, Direct/spatial routing, multi-send, reference lines and realize (Phase D), retiring `Playback.AudioClips` and `IsMainSoundtrack`, sounding indicator and kill-all, Phase G. Decide these against [`Plan_ReplaceBass.md`](Plan_ReplaceBass.md) first. Older notes saying "uncommitted" and some file paths are out of date.
+
+Supersedes the "audio clips as data" direction of [`Plan_TimelineAudioClips.md`](archive/Plan_TimelineAudioClips.md). That plan's Phases A–C (the `TimelineAudioClip` payload shape, native-rate playback, N-clip engine) are **kept and reused**; its Phases D–F (rebuild a parallel non-op editing/render path, delete the `[AudioClip]` op) are **cancelled** — this plan goes the other way and makes the op canonical.
 
 ## Goal
 
@@ -84,7 +87,7 @@ Spike validation (R1 collection / R2 live BASS routing / join + animated params)
 
 **Small-items batch (landed 2026-08-02, needs live test):** ✅ "Add soundtrack to composition" creates a visible `[AudioClip]` op (AutoPlay + BackgroundImage, undoable macro; picking the first file also sizes the clip's TimeRange from the probed duration — no more zero-width block). ✅ Timeline context menu **"Set as main soundtrack" / "Unset main soundtrack"** on a single selected audio clip — sets `Display = BackgroundImage` and clears every other audio clip's designation in one undoable macro (single-main invariant; ops identified by the Display input id). ✅ `[AudioLevel]` `IStatusProvider` warning when a side-branch tap collects an unmeterable (engine-owned) clip leaf. ✅ Player end-of-timeline honors an explicitly trimmed `TimeRange.End` over file length. ✅ Test sets: loop/trim-extent/set-main steps in `timeline-audio-clips.md`, compressor step in `audio-graph-routing.md`, new `timeline-editing.md` (follow/jumps/ripple/split).
 
-**Playback-settings redesign (landed 2026-08-02, needs live test):** BPM / timeline-display / audio-decay always visible (no soundtrack required); no-soundtrack state shows a "multiple soundtracks since 4.3" hint + *Add a Soundtrack* (creates the op at 0.0 with BackgroundImage+Waveform and selects/centers it in the graph); with an op soundtrack a *Select Operator* button jumps to it; the separate **"Audio" category is merged into "Playback & Audio"** (mix levels under a "Mix" subheader — tab still reads "Playback"); the `ui:ProjectSettings` help topic rewritten with the new audio workflow (drag-to-timeline, clips, AutoPlay/AutoCollect, AudioBus, effects) — surfaces through the window's existing `HelpUiID`.
+**Playback-settings redesign (landed 2026-08-02, needs live test):** BPM / timeline-display / audio-decay always visible (no soundtrack required); no-soundtrack state shows a "multiple soundtracks since 4.3" hint + *Add a Soundtrack* (creates the op at 0.0 with BackgroundImage+Waveform and selects/centers it in the graph); with an op soundtrack a *Select Operator* button jumps to it; the separate **"Audio" category is merged into "Playback & Audio"** (mix levels under a "Mix" subheader — tab still reads "Playback"); the `ui:CompositionSettings` help topic rewritten with the new audio workflow (drag-to-timeline, clips, AutoPlay/AutoCollect, AudioBus, effects) — surfaces through the window's existing `HelpUiID`.
 
 **Project-settings restructure per final mockups (landed 2026-08-03, needs live test):** supersedes the 2026-08-02 "Playback & Audio" merge. Sidebar is now **Timing / Audio / Proxies / Recording / Export**. *Timing:* "Project Setup: Animation | Live Interactive" segmented control — pure UI mapping onto the serialized `AudioSources` enum (Animation=ProjectSoundTrack, Live=ExternalDevice), per-mode hint; Animation shows BPM + Timeline Display; Live shows Sync Mode (Timeline → "BPM-Rate" + Timeline Display; Tapping → "Default BPM-Rate" behind the beat-lock gate) + Beat Sync Offset. *Audio ("Project Audio"):* "Playback" (Resync Threshold + single **Main Volume** writing both `SoundtrackVolume` and `OperatorVolume`; mute checkboxes dropped from UI, fields still serialized), "Audio Analysis and Reactivity" (Input/Default Device, Gain, Decay, Level meter — moved out of the Live playback panel so reactivity is configurable in Animation mode too), "Project Soundtrack" (hint + **Create Soundtrack** / **Select and focus Main Soundtrack**). The settings-side soundtrack editing UI (path picker, Reload/Remove, Offset) is **gone — the op owns all of it**; deleted `InitSoundtrackClipRangeIfNeeded`/`TrySetSoundtrackOpInput`/`UpdateBpmFromSoundtrackConfig`. Enabler: a pickerless Create needs the sentinel clip to still load its stream — `AudioClipCollector.RegisterIfActive` treats `End <= Start` as "no explicit end" (plays from Start), and `[AudioClip].SyncClip` sizes the sentinel TimeRange/SourceRange to the file duration once `LengthInSeconds > 0` (replaces the settings window's offline probe). Open from mockups: the Animation variant showed a **"UI Scale"** field — unclear if that's a project-level scale; not implemented, ask.
 
@@ -289,6 +292,22 @@ Video transitions as `VideoReference` combinators (the "2 tex + float → 1 tex"
     - ✅ **Stale-bus gating landed:** an `[AudioBus]` that stops being evaluated no longer keeps playing a frozen last state (deaf to upstream parameter changes) — buses heartbeat into `AudioBusRegistry` (`Core/Audio`) on update, and `AudioEngine.CompleteFrame` pauses submixes that miss it (~2-frame slack); the next evaluation revives them. Rule: *evaluated bus = audible + live params; non-evaluated bus = silent.* Paused submixes also stop pulling their sources' decode streams.
     - ✅ **Transport gating landed** (all graph audio, not just loose): while `PlaybackSpeed == 0` both explicit `[AudioBus]` submixes and the implicit default bus pause (a paused submix also stops *pulling* generator streams, so tone `StreamProcedure`s genuinely halt) — matching soundtrack-clip behaviour. Stop = quiet is the natural off-switch. *Deferred:* idle-motion / live-use exemption as a per-project setting.
     - Still open: (b) a per-op "sounding" **indicator** (`StatusAnimated`/`StatusAttention`) + a global **"kill all audio"** (hang on `AudioMixerManager` global mute); (c) draw the implicit source→output relationship as a **reference line** ([`Plan_ReferenceLines.md`](Plan_ReferenceLines.md)) so it's visible, not magic.
+
+## Clip editing wishlist (carried over 2026-10-31)
+
+User ideas from the archived [`Plan_TimelineAudioClips.md`](archive/Plan_TimelineAudioClips.md), not committed to a
+phase. Clips are operators now, so several items are already covered: `[AudioClip]` has `Volume` and `Mute` inputs
+(replacing the proposed `ControlTimelineAudioClip`), cut at playhead exists as `SplitClipsAtTime`, and buses, FX and
+ducking cover the routing idea.
+
+- **Trim to playhead.** Snap the selected clip's start or end to the play time, clamped to available source content.
+- **Rename.** Per-clip display name, falling back to the asset filename.
+- **Source-range indicator.** While hovering or dragging, ghost the maximum available content range.
+- **Clip markers.** Per-clip waypoints with labels, e.g. transcription written back as SRT markers.
+- **Clip linking / groups.** Move, trim and delete propagate together, e.g. audio and its companion data clips from a
+  live recording.
+- **DataClip editing.** Extend the IO Window to select, delete, move, edit, quantize and filter events, and to inspect
+  and edit channels.
 
 ## Back-compat
 

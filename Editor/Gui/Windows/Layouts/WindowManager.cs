@@ -43,7 +43,7 @@ internal static partial class WindowManager
             ToggleWindowTypeVisibility<ConsoleLogWindow>();
         }
 
-        UpdateAppWindowSize();
+        LayoutHandling.KeepLayoutProportionsOnResize();
 
         foreach (var windowType in _windows)
         {
@@ -62,11 +62,12 @@ internal static partial class WindowManager
 
     internal static readonly SymbolLibrary SymbolLibrary = new();
     internal static readonly SettingsWindow SettingsWindow = new();
-    internal static readonly ProjectSettingsWindow ProjectSettingsWindow = new();
+    internal static readonly CompositionSettingsWindow CompositionSettingsWindow = new();
     internal static readonly UtilitiesWindow UtilitiesWindow = new();
-    internal static readonly ScreenManagerWindow ScreenManagerWindow = new();
     internal static readonly SnixlWindow SnixlWindow = new();
     internal static readonly GuidedFeatureTestsWindow GuidedFeatureTestsWindow = new();
+    internal static readonly Analyze.Benchmark.BenchmarkWindow BenchmarkWindow = new();
+    internal static readonly IconViewerWindow IconViewerWindow = new();
 
     /// <summary>The version-welcome window matching the running build — only the "alpha" suffix gets the import/testing variant.</summary>
     internal static readonly WelcomeWindowBase WelcomeWindow = RuntimeAssemblies.IsAlpha
@@ -74,6 +75,7 @@ internal static partial class WindowManager
                                                                    : new WelcomeWindow();
 
     internal static readonly HelpWindow HelpWindow = new();
+    internal static readonly TimelineWindow TimelineWindow = new();
 
 
     private static void TryToInitialize()
@@ -88,6 +90,7 @@ internal static partial class WindowManager
                 new VariationsWindow(),
                 new OutputWindow(),
                 new GraphWindow(),
+                TimelineWindow,
                 new ParameterWindow(),
                 SymbolLibrary,
                 new AssetLibrary(),
@@ -95,19 +98,19 @@ internal static partial class WindowManager
                 new RenderWindow(),
                 new IoViewWindow(),
                 new PerformanceWindow(),
+                BenchmarkWindow, // item shown in Help > Development Tools
+                IconViewerWindow, // item shown in Help > Development Tools
                 HelpWindow, // item shown in Help menu
                 Program.ConsoleLogWindow,
                 UtilitiesWindow,    // item shown in TiXL > Development menu
                 GuidedFeatureTestsWindow,
                 SettingsWindow, // item shown in TiXL menu
-                ProjectSettingsWindow, // item shown in TiXL menu
-                ScreenManagerWindow,
+                CompositionSettingsWindow, // item shown in TiXL menu
                 WelcomeWindow, // opened from Help → Welcome / the version-welcome trigger
             ];
 
 
         ReApplyLayout();
-        _appWindowSize = ImGui.GetIO().DisplaySize;
         _hasBeenInitialized = true;
     }
 
@@ -132,9 +135,6 @@ internal static partial class WindowManager
                 yield return window;
             }
         }
-
-        foreach (var window in GraphWindow.GraphWindowInstances)
-            yield return window;
     }
 
     public static bool IsAnyInstanceVisible<T>() where T : Window
@@ -158,17 +158,6 @@ internal static partial class WindowManager
         }
     }
 
-    private static void UpdateAppWindowSize()
-    {
-        var newSize = ImGui.GetIO().DisplaySize;
-        if (newSize == _appWindowSize)
-            return;
-
-        _appWindowSize = newSize;
-
-        LayoutHandling.UpdateAfterResize(newSize);
-    }
-
     public static void ToggleWindowTypeVisibility<T>() where T : Window
     {
         var instances = GetAllWindows().OfType<T>().ToList();
@@ -181,13 +170,10 @@ internal static partial class WindowManager
     internal static bool DemoWindowVisible;
     internal static bool MetricsWindowVisible;
     
-    private static Vector2 _appWindowSize;
-    
     /// <summary>
     /// Contains all possible window types and used for updating and layout management
     /// </summary>
     private static List<Window> _windows = [];
-    
-    public static bool ShowSecondaryRenderWindow { get; set; }
+
     private static bool _hasBeenInitialized;
 }

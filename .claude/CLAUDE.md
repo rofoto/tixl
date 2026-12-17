@@ -7,7 +7,10 @@
 - `.agentic/AGENT_INSTRUCTIONS.md` -- coding conventions, performance rules, operator guidelines, style and formatting.
 - `.agentic/SOLUTION_OVERVIEW.md` -- architecture map, dependency flow, task-oriented navigation
 - `.agentic/DEBUG_PROTOCOL.md` -- TCP debug bridge for driving the editor (graphs, params, screenshots, visual tests)
-- `.agentic/Plans/` -- implementation plans for upcoming work (automatic tests, undo/redo coverage, timeline refactoring)
+- `.agentic/BISECT_PROTOCOL.md` -- bisecting runtime regressions across editor versions (roles, per-commit loop, injected measure probe, pitfalls)
+- `.agentic/EXTENSIONS.md` -- creating extensions (optional operator packages) and splitting large contributions into reviewable PRs
+- `.agentic/Reviews/FEATURE_REVIEW.md` -- feature review procedure (`/review-tixl-feature` is a stub pointing here)
+- `.agentic/Plans/` -- implementation plans for upcoming work (automatic tests, undo/redo coverage)
 - `.tests-manual/` -- manual test sets (step-by-step walkthroughs for humans). See [`.tests-manual/README.md`](../.tests-manual/README.md) for format and process.
 
 ## Git Rules
@@ -23,7 +26,7 @@
 
 ## Project Conventions
 
-- This is a C# / .NET 9 / DirectX 11 project using ImGui.NET for UI
+- This is a C# / .NET 10 / DirectX 11 project using ImGui.NET for UI
 - No heap allocations in per-frame code paths (no LINQ in hot loops, no closures, prefer simple for-loops)
 - Use `UiColor`/`UiColors` helpers instead of hard-coded color values
 - Store references by `Guid`, not by direct object reference

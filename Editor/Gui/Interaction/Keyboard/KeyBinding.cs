@@ -41,6 +41,8 @@ internal sealed class KeyBinding
         return true;
     }
 
+    internal bool IgnoresOperatorKeyboardCapture => (_flags & KeyActionHandling.Flags.IgnoresOperatorKeyboardCapture) != 0;
+
     internal bool IsTriggered(ImGuiIOPtr io)
     {
         if (!KeyCombination.ModifiersMatch(io))
@@ -58,10 +60,7 @@ internal sealed class KeyBinding
 
     public KeyBinding Clone()
     {
-        return new KeyBinding(Action, KeyCombination)
-                   {
-                       _flags = KeyActionHandling.Flags.None
-                   };
+        return new KeyBinding(Action, KeyCombination);
     }
 
     private KeyActionHandling.Flags _flags; // This is of caching to speed up

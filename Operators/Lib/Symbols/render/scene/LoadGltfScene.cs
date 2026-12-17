@@ -1,12 +1,11 @@
 #nullable enable
-using SharpDX.Direct3D11;
-using SharpDX.WIC;
+using T3.Graphics.Compat;
 using SharpGLTF.Animations;
 using SharpGLTF.Schema2;
 using T3.Core.Rendering;
 using T3.Core.Rendering.Material;
 using T3.Core.Utils;
-using T3.Core.Utils.Geometry;
+using T3.Core.Utils.Math3d;
 using Scene = SharpGLTF.Schema2.Scene;
 
 namespace Lib.render.scene;
@@ -35,11 +34,12 @@ public class LoadGltfScene : Instance<LoadGltfScene>
 
     public LoadGltfScene()
     {
-        _resource = new Resource<SceneSetup>(Path, OnFileChanged);
+        _resource = new Resource<SceneSetup>(Path, OnFileChanged, allowDisposal: false);
         _resource.AddDependentSlots(ResultSetup, Mesh, Material, SkinWeights, SkeletonPoints);
 
         ResultSetup.UpdateAction += Update;
         Mesh.UpdateAction += Update;
+        Material.UpdateAction += Update;
         SkinWeights.UpdateAction += Update;
         SkeletonPoints.UpdateAction += Update;
     }
@@ -49,17 +49,12 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                                [NotNullWhen(true)]out SceneSetup? newValue, 
                                [NotNullWhen(false)]out string? failureReason)
     {
-        LoadFile(file.AbsolutePath, 0, true);
-        // if (BmFontDescription.TryInitializeFromFile(file.AbsolutePath, out newValue))
-        // {
+        // The resource only tracks the file. Loading happens in Update, so a reload applies the
+        // current mesh child selection and material offsets.
+        _fileChanged = true;
         failureReason = null;
         newValue = ResultSetup.Value!;
-        //     return true;
-        // }
         return true;
-            
-        // failureReason = "Failed to load font from file";
-        // return false;
     }
     
     private void Update(EvaluationContext context)
@@ -80,10 +75,15 @@ public class LoadGltfScene : Instance<LoadGltfScene>
             Setup.SetTypedInputValue(sceneSetup);
         }
 
-        var filePath = Path.GetValue(context);
+        // Must run before anything reads Path, or the resource misses the address change and watches the wrong file
+        _resource.GetValue(context);
+        var filePath = Path.Value;
 
         _updateTriggered = TriggerUpdate.GetValue(context);
         _updateTriggered |= MathUtils.WasChanged(CombineBuffer.GetValue(context), ref _combineBuffer);
+        _updateTriggered |= MathUtils.WasChanged(meshChildIndex < 0, ref _combineChildMeshes);
+        _updateTriggered |= _fileChanged;
+        _fileChanged = false;
         
         TriggerUpdate.SetTypedInputValue(false);
         
@@ -94,6 +94,10 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         // }
 
         LoadFile(filePath, meshChildIndex, materialNeedsUpdate);
+
+        if (_combineBuffer && _fileHasSkins)
+            _lastErrorMessage = "Combine Buffer doesn't support skinned meshes, so skeletons and animations are skipped. "
+                                + "Turn it off and use MeshChildIndex -1 to merge the children instead.";
     }
 
     private void LoadFile(string? filePath, int meshChildIndex, bool materialNeedsUpdate)
@@ -110,7 +114,15 @@ public class LoadGltfScene : Instance<LoadGltfScene>
             ResultSetup.Value = newSetup!;
         }
 
-        if (ResultSetup?.Value?.Dispatches != null && ResultSetup.Value.Dispatches.Count > 0)
+        if (meshChildIndex < 0 && _combinedMesh != null)
+        {
+            Mesh.Value = _combinedMesh;
+            Material.Value = _combinedMaterial!;
+            SkinWeights.Value = _combinedSkinWeights!;
+            var combinedSkeletonIndex = Math.Max(_combinedSkeletonIndex, 0);
+            SkeletonPoints.Value = (combinedSkeletonIndex < _skeletonPointBuffers.Count ? _skeletonPointBuffers[combinedSkeletonIndex] : null)!;
+        }
+        else if (ResultSetup?.Value?.Dispatches != null && ResultSetup.Value.Dispatches.Count > 0)
         {
             var dispatchCount = ResultSetup.Value.Dispatches.Count;
             var index = meshChildIndex.Mod(dispatchCount);
@@ -124,16 +136,21 @@ public class LoadGltfScene : Instance<LoadGltfScene>
             SkeletonPoints.Value = (skeletonIndex < _skeletonPointBuffers.Count ? _skeletonPointBuffers[skeletonIndex] : null)!;
         }
 
-        if (materialNeedsUpdate && ResultSetup?.Value?.Dispatches != null && ResultSetup.Value.Dispatches.Count > 0)
+        if (materialNeedsUpdate)
         {
-            foreach (var dispatch in ResultSetup.Value.Dispatches)
+            // Materials are shared between dispatches, so update each one once. The authored factor is preserved in
+            // SceneMaterial so that this path and the create path produce the same parameter values.
+            foreach (var sceneMaterial in _sceneMaterialsByName.Values)
             {
-                if (dispatch.Material == null)
+                var pbrMaterial = sceneMaterial.PbrMaterial;
+                if (pbrMaterial == null)
                     continue;
 
-                dispatch.Material.Parameters.Roughness = _offsetRoughness;
-                dispatch.Material.Parameters.Metal = _offsetMetallic;
-                dispatch.Material.UpdateParameterBuffer();
+                sceneMaterial.PbrParameters.Roughness = sceneMaterial.AuthoredRoughnessOffset + _offsetRoughness;
+                sceneMaterial.PbrParameters.Metal = sceneMaterial.AuthoredMetalOffset + _offsetMetallic;
+
+                pbrMaterial.Parameters = sceneMaterial.PbrParameters;
+                pbrMaterial.UpdateParameterBuffer();
             }
         }
     }
@@ -158,6 +175,8 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         }
 
         _skeletonPointBuffers.Clear();
+        DisposeCombinedMesh();
+        _chunkAttributesBuffer?.Dispose();
 
         Log.Debug("Destroying LoadGltfScene");
     }
@@ -182,6 +201,10 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         _skinWeightsForPrimitives.Clear();
         _skeletonIndicesForSkins.Clear();
         _jointIndicesForNodes.Clear();
+        _primitiveUsages.Clear();
+        DisposeCombinedMesh();
+        _chunkAttributesBuffer?.Dispose();
+        _chunkAttributesBuffer = null;
 
         foreach (var pointBuffer in _skeletonPointBuffers)
         {
@@ -208,6 +231,11 @@ public class LoadGltfScene : Instance<LoadGltfScene>
             sceneSetup.RootNodes.Add(rootNode);
             sceneSetup.GenerateSceneDrawDispatches();
             ExtractAnimationClips(model, sceneSetup);
+
+            if (_combineChildMeshes && !_combineBuffer)
+                BuildCombinedMesh();
+
+            _fileHasSkins = model.LogicalSkins.Count > 0;
         }
         catch (Exception e)
         {
@@ -250,6 +278,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                                   VertexBufferData = new PbrVertex[totalCounts.VertexCount],
                                   IndexBufferData = new Int3[totalCounts.FaceCount],
                                   ChunksDefs = new List<MeshChunkDef>(),
+                                  ChunkAttributes = new List<MeshChunkAttributes>(),
                               };
         
         var meshBufferReference = new MeshBuffers(); // empty references that will be filled later
@@ -284,6 +313,9 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         ResourceManager.CreateStructuredBufferSrv(meshBufferReference.ChunkDefsBuffer.Buffer, ref meshBufferReference.ChunkDefsBuffer.Srv);
         ResourceManager.CreateStructuredBufferUav(meshBufferReference.ChunkDefsBuffer.Buffer, UnorderedAccessViewBufferFlags.None,
                                                   ref meshBufferReference.ChunkDefsBuffer.Uav);
+
+        ResourceManager.SetupBufferWithViews(meshDataSet.ChunkAttributes!.ToArray(), ref _chunkAttributesBuffer);
+        meshBufferReference.ChunkAttributesBuffer = _chunkAttributesBuffer;
         
         
         // TODO: Create instance points -> See [GetPointsFromSceneDef]
@@ -297,6 +329,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         public PbrVertex[]? VertexBufferData;
         public Int3[]? IndexBufferData;
         public List<MeshChunkDef>? ChunksDefs;
+        public List<MeshChunkAttributes>? ChunkAttributes;
     }
 
     
@@ -362,7 +395,8 @@ public class LoadGltfScene : Instance<LoadGltfScene>
     {
         foreach (var child in visualChildren)
         {
-            if (child == null || meshData.VertexBufferData == null || meshData.IndexBufferData == null || meshData.ChunksDefs == null)
+            if (child == null || meshData.VertexBufferData == null || meshData.IndexBufferData == null || meshData.ChunksDefs == null
+                || meshData.ChunkAttributes == null)
                 continue;
             
             var t = child.LocalTransform.GetDecomposed();
@@ -394,6 +428,8 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                     if(meshPrimitive == null)
                         continue;
                     
+                    var materialDef = GetOrCreateMaterialDefinition(meshPrimitive.Material);
+
                     if(!_chunkDefIndicesForPrimitives.TryGetValue(meshPrimitive, out var chunkDefIndex))
                     {
                         
@@ -418,6 +454,14 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                                                     StartVertexIndex = counters.VertexCount,
                                                     VertexCount = vertexBufferData.Length,
                                                 });
+                        meshData.ChunkAttributes.Add(MeshChunkAttributes.Default with
+                                                         {
+                                                             MaterialIndex = meshPrimitive.Material?.LogicalIndex ?? -1,
+                                                             Color = materialDef?.PbrParameters.BaseColor ?? Vector4.One,
+                                                             BoundingRadius = BoundingRadius(vertexBufferData),
+                                                             SeedIndex = currentChunkIndex,
+                                                             F2 = currentChunkIndex,
+                                                         });
                         _chunkDefIndicesForPrimitives[meshPrimitive] = currentChunkIndex;
                         counters.VertexCount += vertexBufferData.Length;
                         counters.FaceCount += indexBufferData.Length;
@@ -425,8 +469,6 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                         
                         chunkDefIndex = currentChunkIndex;
                     }
-                    
-                    var materialDef = GetOrCreateMaterialDefinition(meshPrimitive.Material);
 
                     if (useStructureNodeForMesh)
                     {
@@ -523,10 +565,16 @@ public class LoadGltfScene : Instance<LoadGltfScene>
 
                         _meshBuffersForPrimitives[meshPrimitive] = meshBuffers;
                     }
+
+                    // Weights belong to the primitive's vertices, so every node using this mesh can share them.
+                    if (skinWeights != null)
+                        meshBuffers.SkinWeightsBuffer = skinWeights;
                     
                     Log.Debug($" mesh:{child.Name} {child.Mesh?.Name}  {meshIndex}");
                     
                     var materialDef = GetOrCreateMaterialDefinition(meshPrimitive.Material);
+                    _primitiveUsages.Add(new PrimitiveUsage(meshPrimitive, child.WorldMatrix, materialDef,
+                                                            skinWeights != null ? skeletonIndex : -1));
 
                     //Log.Debug("Material: " + materialDef);
 
@@ -682,18 +730,26 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         occlusionTexture?.Dispose();
         occlusionSrv?.Dispose();
 
+        // The shader adds these parameters on top of the roughness/metallic texture channels (see mesh-Draw.hlsl).
+        // glTF stores the roughness/metallic factors as multipliers, so remap them into that additive space and keep
+        // the authored part around so that OffsetRoughness/OffsetMetallic can be applied on top without discarding it.
+        var authoredRoughnessOffset = roughness - 1f; // glTF standard uses roughness factor?!
+        var authoredMetalOffset = metallic - 1f;      // glTF standard uses metallic factor?!
+
         var newMaterialDef = new SceneSetup.SceneMaterial
                                  {
                                      Name = name,
                                      // ColorTexture = baseColorTexture,
                                      // NormalTexture = normalTexture,
+                                     AuthoredRoughnessOffset = authoredRoughnessOffset,
+                                     AuthoredMetalOffset = authoredMetalOffset,
                                      PbrParameters = new PbrMaterial.PbrParameters
                                                          {
                                                              BaseColor = baseColor,
                                                              EmissiveColor = emissiveColor,
-                                                             Roughness = roughness - 1 + _offsetRoughness, // glTF standard uses roughness factor?!
+                                                             Roughness = authoredRoughnessOffset + _offsetRoughness,
                                                              Specular = 1,
-                                                             Metal = metallic -1 + _offsetMetallic, // glTF standard uses metallic factor?!
+                                                             Metal = authoredMetalOffset + _offsetMetallic,
                                                          }
                                  };
 
@@ -717,22 +773,26 @@ public class LoadGltfScene : Instance<LoadGltfScene>
     /// <summary>
     /// Setup shaders and textures required for combining roughness, metallic and occlusion textures.
     /// </summary>
-    private static void PrepareCombineShaderResources(Instance instance, bool forceUpdate = false)
+    private static void PrepareCombineShaderResources(bool forceUpdate = false)
     {
-        if (_combineChannelsComputeShaderResource == null)
+        // This resource is shared by all instances, so it must not be owned by one of them: an owned resource is
+        // disposed with its owner (closing a project, recompiling a symbol), which would leave this static field
+        // pointing at a dead resource and make every subsequent model load fail with "Cannot access a disposed object".
+        if (_combineChannelsComputeShaderResource is not { IsDisposed: false })
         {
             const string sourcePath = "Lib:shaders/cs/CombineGltfChannels-cs.hlsl";
             const string entryPoint = "main";
 
-            _combineChannelsComputeShaderResource = ResourceManager.CreateShaderResource<ComputeShader>(sourcePath, instance, () => entryPoint, OnShaderChanged);
+            _combineChannelsComputeShaderResource = ResourceManager.CreateShaderResource<ComputeShader>(sourcePath, null, () => entryPoint, OnShaderChanged);
 
             OnShaderChanged(_combineChannelsComputeShaderResource.Value);
+            return;
         }
         
-        if (!forceUpdate && _combineChannelsComputeShaderResource?.Value != null)
+        if (!forceUpdate && _combineChannelsComputeShaderResource.Value != null)
             return;
         
-        OnShaderChanged(_combineChannelsComputeShaderResource!.Value);
+        OnShaderChanged(_combineChannelsComputeShaderResource.Value);
         return;
 
         static void OnShaderChanged(ComputeShader? e)
@@ -778,7 +838,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
             return;
         }
 
-        PrepareCombineShaderResources(this, _updateTriggered);
+        PrepareCombineShaderResources(_updateTriggered);
 
         var device = ResourceManager.Device;
         var deviceContext = device.ImmediateContext;
@@ -791,13 +851,13 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         if (metallicRoughnessTexture != null)
         {
             width = Math.Max(width, metallicRoughnessTexture.Description.Width);
-            height = Math.Max(height, metallicRoughnessTexture.Description.Width);
+            height = Math.Max(height, metallicRoughnessTexture.Description.Height);
         }
 
         if (occlusionTexture != null)
         {
             width = Math.Max(width, occlusionTexture.Description.Width);
-            height = Math.Max(height, occlusionTexture.Description.Width);
+            height = Math.Max(height, occlusionTexture.Description.Height);
         }
 
         metallicRoughnessSrv ??= PbrMaterial.BlackPixelSrv;
@@ -805,18 +865,18 @@ public class LoadGltfScene : Instance<LoadGltfScene>
 
         // TODO: create and test merge compute shader
 
-        // Keep previous setup
-        var prevShader = csStage.Get();
-        var prevUavs = csStage.GetUnorderedAccessViews(0, 1);
-        var prevSrvs = csStage.GetShaderResources(0, 1);
-        var prevSamplers = csStage.GetSamplers(0, 1);
-
         // Set Shader
-        if (_combineChannelsComputeShaderResource != null)
+        var combineShader = _combineChannelsComputeShaderResource?.Value;
+        if (combineShader == null)
         {
-            var convertShader = _combineChannelsComputeShaderResource.Value;
-            csStage.Set(convertShader);
+            Log.Warning($"Failed to combine roughness/metallic/occlusion textures in {nameof(LoadGltfScene)}", this);
+            resultSrv = PbrMaterial.DefaultRoughnessMetallicOcclusionSrv;
+            return;
         }
+
+        // Keep previous setup
+        deviceContext.PushState(StateGroups.ComputeShader);
+        csStage.Set(combineShader);
 
         var srvs = new[] { metallicRoughnessSrv, occlusionSrv };
         csStage.SetShaderResources(0, srvs);
@@ -827,7 +887,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         var resultTextureDescription = new Texture2DDescription
                                            {
                                                BindFlags = BindFlags.UnorderedAccess | BindFlags.RenderTarget | BindFlags.ShaderResource,
-                                               Format = SharpDX.DXGI.Format.R8G8B8A8_UNorm,
+                                               Format = T3.Graphics.Format.R8G8B8A8_UNorm,
                                                Width = width,
                                                Height = height,
                                                MipLevels = 1,
@@ -852,10 +912,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         ResourceManager.Device.ImmediateContext.GenerateMips(resultSrv);
 
         // Restore prev setup
-        csStage.SetUnorderedAccessView(0, prevUavs[0]);
-        csStage.SetShaderResource(0, prevSrvs[0]);
-        csStage.SetSamplers(0, prevSamplers);
-        csStage.Set(prevShader);
+        deviceContext.PopState();
     }
 
     private static Resource<T3.Core.DataTypes.ComputeShader>? _combineChannelsComputeShaderResource;
@@ -879,22 +936,15 @@ public class LoadGltfScene : Instance<LoadGltfScene>
         {
             using var memStream = new MemoryStream(imageContent.ToArray());
             memStream.Position = 0;
-            using var imagingFactory = new ImagingFactory();
 
-            using var bitmapDecoder = new BitmapDecoder(imagingFactory, memStream, DecodeOptions.CacheOnDemand);
-            using var formatConverter = new FormatConverter(imagingFactory);
-            using var bitmapFrameDecode = bitmapDecoder.GetFrame(0);
-            formatConverter.Initialize(bitmapFrameDecode, SharpDX.WIC.PixelFormat.Format32bppRGBA, BitmapDitherType.None, null, 0.0,
-                                       BitmapPaletteType.Custom);
+            if (!Texture2D.TryCreateFromStream(memStream, out texture, out var failureReason))
+            {
+                Log.Error($"Failed to create texture from channel {gltfMaterial.Name}.{channel.Key} : {failureReason}");
+                return false;
+            }
 
-            texture = Texture2D.CreateFromBitmap(ResourceManager.Device, formatConverter);
             texture.Name = channel.Key;
-
             Log.Debug($" Created {gltfMaterial.Name}.{channel.Key} with {texture.Description.Width}×{texture.Description.Height}");
-            // bitmapFrameDecode.Dispose();
-            // bitmapDecoder.Dispose();
-            // formatConverter.Dispose();
-            // imagingFactory.Dispose();
 
             srv = new ShaderResourceView(ResourceManager.Device, texture);
             ResourceManager.Device.ImmediateContext.GenerateMips(srv);
@@ -995,7 +1045,32 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                 if (tangents.Length != verticesCount)
                     tangents = null;
             }
+            Vector3[]? vtColors = null;
 
+            // Vertex Color (COLOR_0 can be VEC3 or VEC4)
+            if (vertexAccessors.TryGetValue("COLOR_0", out var colorAccess)
+                && colorAccess.Count == verticesCount)
+            {
+                switch (colorAccess.Dimensions)
+                {
+                    case DimensionType.VEC3:
+                        vtColors = colorAccess.AsVector3Array().ToArray();
+                        break;
+
+                    case DimensionType.VEC4:
+                        {
+                            var colors4 = colorAccess.AsVector4Array();
+                            vtColors = new Vector3[colors4.Count];
+                            for (var i = 0; i < vtColors.Length; i++)
+                            {
+                                var c = colors4[i];
+                                vtColors[i] = new Vector3(c.X, c.Y, c.Z);
+                            }
+
+                            break;
+                        }
+                }
+            }
             // Write vertex buffer
             for (var vertexIndex = 0; vertexIndex < positions.Count; vertexIndex++)
             {
@@ -1014,7 +1089,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                                                                        ? Vector2.Zero
                                                                        : new Vector2(texCoords2[vertexIndex].X,
                                                                                      1 - texCoords2[vertexIndex].Y),
-                                                        ColorRgb = Vector3.One,
+                                                        ColorRgb = vtColors == null ? Vector3.One : vtColors[vertexIndex],
                                                         Selection = 1,
                                                     };
 
@@ -1309,6 +1384,25 @@ public class LoadGltfScene : Instance<LoadGltfScene>
     private static bool TryCreateSkinWeightsBuffer(MeshPrimitive meshPrimitive, [NotNullWhen(true)] out BufferWithViews? weightsBuffer, out string message)
     {
         weightsBuffer = null;
+        if (!TryReadSkinWeights(meshPrimitive, out var weightData, out message))
+            return false;
+
+        weightsBuffer = CreateSkinWeightsBuffer(weightData);
+        return true;
+    }
+
+    private static BufferWithViews CreateSkinWeightsBuffer(SkinWeightDef[] weightData)
+    {
+        var weightsBuffer = new BufferWithViews();
+        ResourceManager.SetupStructuredBuffer(weightData, SkinWeightDef.Stride * weightData.Length, SkinWeightDef.Stride, ref weightsBuffer.Buffer);
+        ResourceManager.CreateStructuredBufferSrv(weightsBuffer.Buffer, ref weightsBuffer.Srv);
+        ResourceManager.CreateStructuredBufferUav(weightsBuffer.Buffer, UnorderedAccessViewBufferFlags.None, ref weightsBuffer.Uav);
+        return weightsBuffer;
+    }
+
+    private static bool TryReadSkinWeights(MeshPrimitive meshPrimitive, out SkinWeightDef[] weightData, out string message)
+    {
+        weightData = [];
 
         var vertexAccessors = meshPrimitive.VertexAccessors;
         if (!vertexAccessors.TryGetValue("JOINTS_0", out var jointsAccessor)
@@ -1329,7 +1423,7 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                 return false;
             }
 
-            var weightData = new SkinWeightDef[count];
+            weightData = new SkinWeightDef[count];
             for (var vertexIndex = 0; vertexIndex < count; vertexIndex++)
             {
                 var jointIndices = joints[vertexIndex];
@@ -1351,11 +1445,6 @@ public class LoadGltfScene : Instance<LoadGltfScene>
                                               };
             }
 
-            weightsBuffer = new BufferWithViews();
-            ResourceManager.SetupStructuredBuffer(weightData, SkinWeightDef.Stride * count, SkinWeightDef.Stride, ref weightsBuffer.Buffer);
-            ResourceManager.CreateStructuredBufferSrv(weightsBuffer.Buffer, ref weightsBuffer.Srv);
-            ResourceManager.CreateStructuredBufferUav(weightsBuffer.Buffer, UnorderedAccessViewBufferFlags.None, ref weightsBuffer.Uav);
-
             message = string.Empty;
             return true;
         }
@@ -1365,6 +1454,155 @@ public class LoadGltfScene : Instance<LoadGltfScene>
             return false;
         }
     }
+    #endregion
+
+
+    #region combined child meshes
+    /// <summary>
+    /// Merges all mesh primitives into one mesh for MeshChildIndex -1. glTF splits a mesh into one primitive per
+    /// material, so a single character is often several children. If the scene is skinned, only the primitives bound
+    /// to the first skeleton are merged; they stay in bind-pose space as the glTF spec requires. Unskinned scenes get
+    /// their node transforms baked in. The first primitive's material is used for the whole mesh.
+    /// </summary>
+    private void BuildCombinedMesh()
+    {
+        var skeletonIndex = -1;
+        foreach (var usage in _primitiveUsages)
+        {
+            if (usage.SkeletonIndex < 0)
+                continue;
+
+            skeletonIndex = usage.SkeletonIndex;
+            break;
+        }
+
+        var vertices = new List<PbrVertex>();
+        var faces = new List<Int3>();
+        var weights = skeletonIndex >= 0 ? new List<SkinWeightDef>() : null;
+        SceneSetup.SceneMaterial? material = null;
+        var skippedCount = 0;
+
+        foreach (var usage in _primitiveUsages)
+        {
+            if (usage.SkeletonIndex != skeletonIndex)
+            {
+                skippedCount++;
+                continue;
+            }
+
+            if (!GetMeshDataFromPrimitive(usage.Primitive, out var primitiveVertices, out var primitiveFaces, out var message))
+            {
+                Log.Warning($"Skipping primitive in combined mesh: {message}", this);
+                continue;
+            }
+
+            SkinWeightDef[] primitiveWeights = [];
+            if (weights != null && !TryReadSkinWeights(usage.Primitive, out primitiveWeights, out message))
+            {
+                Log.Warning($"Skipping primitive in combined mesh: {message}", this);
+                continue;
+            }
+
+            var vertexOffset = vertices.Count;
+
+            if (weights == null && !usage.WorldMatrix.IsIdentity)
+            {
+                var normalMatrix = Matrix4x4.Invert(usage.WorldMatrix, out var inverse)
+                                       ? Matrix4x4.Transpose(inverse)
+                                       : usage.WorldMatrix;
+                for (var index = 0; index < primitiveVertices.Length; index++)
+                {
+                    ref var v = ref primitiveVertices[index];
+                    v.Position = Vector3.Transform(v.Position, usage.WorldMatrix);
+                    v.Normal = Vector3.Normalize(Vector3.TransformNormal(v.Normal, normalMatrix));
+                    v.Tangent = Vector3.Normalize(Vector3.TransformNormal(v.Tangent, usage.WorldMatrix));
+                    v.Bitangent = Vector3.Normalize(Vector3.TransformNormal(v.Bitangent, usage.WorldMatrix));
+                }
+            }
+
+            vertices.AddRange(primitiveVertices);
+            foreach (var face in primitiveFaces)
+            {
+                faces.Add(new Int3(face.X + vertexOffset, face.Y + vertexOffset, face.Z + vertexOffset));
+            }
+
+            if (weights != null)
+            {
+                // Weights are indexed by vertex id, so pad if a primitive has fewer weights than vertices
+                for (var index = 0; index < primitiveVertices.Length; index++)
+                {
+                    weights.Add(index < primitiveWeights.Length
+                                    ? primitiveWeights[index]
+                                    : new SkinWeightDef { Weights = new Vector4(1, 0, 0, 0) });
+                }
+            }
+
+            material ??= usage.Material;
+        }
+
+        if (skippedCount > 0)
+            Log.Warning($"Combined mesh skips {skippedCount} primitive(s) not bound to skeleton {skeletonIndex}", this);
+
+        if (vertices.Count == 0 || faces.Count == 0)
+            return;
+
+        var meshBuffers = new MeshBuffers();
+        var faceArray = faces.ToArray();
+        var vertexArray = vertices.ToArray();
+        const int faceStride = 3 * 4;
+        ResourceManager.SetupStructuredBuffer(faceArray, faceStride * faceArray.Length, faceStride, ref meshBuffers.IndicesBuffer.Buffer);
+        ResourceManager.CreateStructuredBufferSrv(meshBuffers.IndicesBuffer.Buffer, ref meshBuffers.IndicesBuffer.Srv);
+        ResourceManager.CreateStructuredBufferUav(meshBuffers.IndicesBuffer.Buffer, UnorderedAccessViewBufferFlags.None,
+                                                  ref meshBuffers.IndicesBuffer.Uav);
+
+        ResourceManager.SetupStructuredBuffer(vertexArray, PbrVertex.Stride * vertexArray.Length, PbrVertex.Stride,
+                                              ref meshBuffers.VertexBuffer.Buffer);
+        ResourceManager.CreateStructuredBufferSrv(meshBuffers.VertexBuffer.Buffer, ref meshBuffers.VertexBuffer.Srv);
+        ResourceManager.CreateStructuredBufferUav(meshBuffers.VertexBuffer.Buffer, UnorderedAccessViewBufferFlags.None,
+                                                  ref meshBuffers.VertexBuffer.Uav);
+
+        _combinedMesh = meshBuffers;
+        _combinedMaterial = material?.PbrMaterial;
+        _combinedSkinWeights = weights != null ? CreateSkinWeightsBuffer(weights.ToArray()) : null;
+        meshBuffers.SkinWeightsBuffer = _combinedSkinWeights;
+        _combinedSkeletonIndex = skeletonIndex;
+    }
+
+    private void DisposeCombinedMesh()
+    {
+        _combinedMesh?.Dispose();
+        _combinedSkinWeights?.Dispose();
+        _combinedMesh = null;
+        _combinedSkinWeights = null;
+        _combinedMaterial = null;
+        _combinedSkeletonIndex = -1;
+    }
+
+    /** Distance of the farthest vertex from the mesh origin, which is the pivot of glTF chunks. */
+    private static float BoundingRadius(PbrVertex[] vertices)
+    {
+        var maxLengthSquared = 0f;
+        foreach (var vertex in vertices)
+        {
+            maxLengthSquared = MathF.Max(maxLengthSquared, vertex.Position.LengthSquared());
+        }
+
+        return MathF.Sqrt(maxLengthSquared);
+    }
+
+    private readonly record struct PrimitiveUsage(MeshPrimitive Primitive, Matrix4x4 WorldMatrix, SceneSetup.SceneMaterial? Material, int SkeletonIndex);
+
+    private readonly List<PrimitiveUsage> _primitiveUsages = new();
+    private MeshBuffers? _combinedMesh;
+
+    /** Owned here rather than by the chunk mesh, whose Dispose leaves side buffers alone. */
+    private BufferWithViews? _chunkAttributesBuffer;
+    private BufferWithViews? _combinedSkinWeights;
+    private PbrMaterial? _combinedMaterial;
+    private int _combinedSkeletonIndex = -1;
+    private bool _combineChildMeshes;
+    private bool _fileChanged;
+    private bool _fileHasSkins;
     #endregion
 
     private readonly Dictionary<string, SceneSetup.SceneMaterial> _sceneMaterialsByName = new();

@@ -141,6 +141,8 @@ public class Slot<T> : ISlot, ITimeClipRemapTarget
             _hasValueBeforeBypass = false;
         }
 
+        _targetInputForBypass = null;
+
         // This will happen when operators are recompiled and output slots are InputConnections[0]
         if (_keepOriginalUpdateAction == null)
         {
@@ -262,6 +264,13 @@ public class Slot<T> : ISlot, ITimeClipRemapTarget
 
     public void AddConnection(ISlot sourceSlot, int index = 0)
     {
+        // Checked before any state changes: a rejected first connection must not leave ConnectedUpdate without a source.
+        if (sourceSlot.ValueType != _valueType)
+        {
+            Log.Warning($"Type mismatch during connection: {sourceSlot.ValueType.Name} can't connect to {_valueType.Name}");
+            return;
+        }
+
         if (!HasInputConnections)
         {
             if (UpdateAction != null)
@@ -280,13 +289,10 @@ public class Slot<T> : ISlot, ITimeClipRemapTarget
             _dirtyFlag.ValueVersion = -1;
         }
             
-        if (sourceSlot.ValueType != _valueType)
-        {
-            Log.Warning("Type mismatch during connection");
-            return;
-        }
-
         ArrayUtils.InsertAtIndexOrEnd(ref InputConnections, (Slot<T>)sourceSlot, index);
+
+        // A multi-input that limits its invalidation walk would not notice the new connection by its version.
+        _dirtyFlag.ValueVersion = -1;
     }
 
     private Action<EvaluationContext>? _actionBeforeAddingConnecting;
@@ -303,6 +309,8 @@ public class Slot<T> : ISlot, ITimeClipRemapTarget
             {
                 Log.Error($"{Parent} trying to delete connection at index {index}, but {GetType()} only has {InputConnections.Length} connections");
             }
+
+            _dirtyFlag.ValueVersion = -1;
         }
 
         if (!HasInputConnections)
@@ -347,6 +355,20 @@ public class Slot<T> : ISlot, ITimeClipRemapTarget
             return _dirtyFlag.SourceVersion;
         }
 
+        DirtyFlag.InvalidationVisits++;
+
+        // Must precede the connected and override branches: those copy the version of the graph the bypassed op
+        // no longer reads, which drops the toggle's ForceInvalidate and hides upstream changes from consumers.
+        if (_targetInputForBypass != null)
+        {
+            _targetInputForBypass.InvalidateGraph();
+            if (_dirtyFlag.IsDirty || _targetInputForBypass.DirtyFlag.IsDirty)
+                return _dirtyFlag.Invalidate();
+
+            _dirtyFlag.InvalidationTick = globalTick;
+            return _dirtyFlag.SourceVersion;
+        }
+
         // MultiInputSlot, TimeClipSlot, TransformCallbackSlot, etc
         if (HasInvalidationOverride) 
         {
@@ -372,6 +394,14 @@ public class Slot<T> : ISlot, ITimeClipRemapTarget
             {
                 return _dirtyFlag.Invalidate();
             }
+            _dirtyFlag.InvalidationTick = globalTick;
+            return _dirtyFlag.SourceVersion;
+        }
+
+        // A disabled output returns its cached value without reading the operator's inputs.
+        // Keep its current version so consumers can still see changes already made to the slot.
+        if (_isDisabled && ReferenceEquals(_updateAction, EmptyAction))
+        {
             _dirtyFlag.InvalidationTick = globalTick;
             return _dirtyFlag.SourceVersion;
         }

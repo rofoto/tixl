@@ -54,17 +54,19 @@ internal static partial class ProjectSetup
     }
     public static bool TryCreateProject(string nameSpace,
                                         bool shareResources,
+                                        string projectDirectory,
                                         [NotNullWhen(true)] out EditableSymbolProject? newProject,
                                         [NotNullWhen(false)] out string? failureLog)
     {
         var name = nameSpace.Split('.').Last();
+        using var activity = MainThreadActivity.Begin("create-project", $"Creating project {name}...");
 
         // Filesystem failures (OneDrive virtualisation, broken symlinks, antivirus,
         // missing/removed drives) surface as exceptions; route them through failureLog.
         CsProjectFile newCsProj;
         try
         {
-            newCsProj = CsProjectFile.CreateNewProject(name, nameSpace, shareResources, UserSettings.Config.ProjectDirectories[0]);
+            newCsProj = CsProjectFile.CreateNewProject(name, nameSpace, shareResources, projectDirectory);
         }
         catch (Exception e)
         {
@@ -101,6 +103,7 @@ internal static partial class ProjectSetup
 
         UpdateSymbolPackage(newProject);
         InitializePackageResources(newProject);
+        EditorSymbolPackage.NotifySymbolStructureChange();
         return true;
     }
 
@@ -147,6 +150,7 @@ internal static partial class ProjectSetup
 
     public static void UpdateSymbolPackages(params EditorSymbolPackage[] packages)
     {
+        using var activity = MainThreadActivity.Begin("load-packages", "Loading operators...");
         lock (SymbolDataLock)
         {
             UpdateSymbolPackagesInternal(packages);
@@ -155,8 +159,6 @@ internal static partial class ProjectSetup
 
     private static void UpdateSymbolPackagesInternal(EditorSymbolPackage[] packages)
     {
-        var parallel = UserSettings.Config.LoadMultiThreaded;
-        
         var stopWatch = Stopwatch.StartNew();
         // Actually update the symbol packages
         // this switch statement exists to avoid the overhead of parallelization for a single package, e.g. when compiling changes to a single project
@@ -168,16 +170,16 @@ internal static partial class ProjectSetup
             case 1:
             {
                 
-                Log.Debug("Updating symbol packages " + (parallel ? "(parallel)":""));
+                Log.Debug("Updating symbol packages");
                 var package = packages[0];
                 
                 // ADD THIS: Ensure context is generated and types are scanned
                 // before symbols are loaded and children are instantiated.
                 package.AssemblyInformation.GenerateLoadContext();
                 
-                package.LoadSymbols(parallel, out var newlyRead, out var allNewSymbols);
+                package.LoadSymbols(true, out var newlyRead, out var allNewSymbols);
                 SymbolPackage.ApplySymbolChildren(newlyRead);
-                package.LoadUiFiles(parallel, allNewSymbols, out var newlyLoadedUis, out var preExistingUis);
+                package.LoadUiFiles(true, allNewSymbols, out var newlyLoadedUis, out var preExistingUis);
                 package.LocateSourceCodeFiles();
                 package.RegisterUiSymbols(newlyLoadedUis, preExistingUis);
 
@@ -210,27 +212,14 @@ internal static partial class ProjectSetup
 
         var contextsMs = stopWatch.ElapsedMilliseconds;
         Log.Info("Loading symbols...");
-        if (parallel)
-        {
-            packages
-               .AsParallel()
-               .ForAll(package => //pull out for non-editable ones too
-                       {
-                           package.LoadSymbols(parallel, out var newlyRead, out var allNewSymbols);
-                           loadedSymbols.TryAdd(package, newlyRead);
-                           loadedOrCreatedSymbols.TryAdd(package, allNewSymbols);
-                       });
-        }
-        else
-        {
-            for (var index = packages.Length - 1; index >= 0; index--)
-            {
-                var package = packages[index];
-                package.LoadSymbols(parallel, out var newlyRead, out var allNewSymbols);
-                loadedSymbols.TryAdd(package, newlyRead);
-                loadedOrCreatedSymbols.TryAdd(package, allNewSymbols);
-            }
-        }
+        packages
+           .AsParallel()
+           .ForAll(package => //pull out for non-editable ones too
+                   {
+                       package.LoadSymbols(true, out var newlyRead, out var allNewSymbols);
+                       loadedSymbols.TryAdd(package, newlyRead);
+                       loadedOrCreatedSymbols.TryAdd(package, allNewSymbols);
+                   });
 
         var symbolsMs = stopWatch.ElapsedMilliseconds;
         Log.Info("Applying children...");
@@ -275,75 +264,6 @@ internal static partial class ProjectSetup
         }
     }
     
-    public static void SetProjectArchived(CsProjectFile projectFile, bool archive)
-    {
-        projectFile.IsArchived = archive;
-
-        if (archive)
-        {
-            // 1. Find and Unload the active package if it exists
-            var package = _activePackages.FirstOrDefault(p => p is EditableSymbolProject ep && ep.CsProjectFile == projectFile);
-            if (package != null)
-            {
-                RemoveSymbolPackage(package, needsDispose: true); // Stops watchers and cleans up
-            }
-            
-            if (ArchivedProjects.All(p => p.ProjectFile != projectFile))
-            {
-                ArchivedProjects.Add(new ArchivedProjectInfo(projectFile));
-            }
-        }
-        else
-        {
-            // 1. Remove from archived list
-            ArchivedProjects.RemoveAll(p => p.ProjectFile == projectFile);
-
-            // 2. Initialize the project - archived projects may still use the legacy file layout
-            Migrations.ProjectFormatMigration.MigrateIfNeeded(projectFile);
-            var newProject = new EditableSymbolProject(projectFile);
-    
-            // 3. Register Assets (Missing from your current implementation)
-            // This mirrors the 'Initial Startup Migration' phase in LoadAll
-            AssetRegistry.RegisterAssetsFromPackage(newProject);
-
-            // 4. Register the package so it's visible globally
-            AddToLoadedPackages(newProject);
-
-            // 5. Critical: Generate the assembly context for type resolution
-            newProject.AssemblyInformation.GenerateLoadContext();
-
-            // 6. Load symbols and UIs
-            UpdateSymbolPackages(newProject);
-
-            // 7. Initialize shader linting and package resources
-            InitializePackageResources(newProject);
-    
-            // 8. Force re-evaluation of instances
-            // This helps fix the "Failed to create child instances" by poking the registry
-            foreach (var symbol in newProject.Symbols.Values)
-            {
-                SymbolPackage.UpdateSymbolInstances(symbol);
-            }            
-
-        }
-        EditorSymbolPackage.NotifySymbolStructureChange();
-    }
-
-    internal sealed record ArchivedProjectInfo(CsProjectFile ProjectFile) : IResourcePackage
-    {
-        public string DisplayName => ProjectFile.Name;
-        public string Name => ProjectFile.Name;
-        public Guid Id  => ProjectFile.PackageId;
-        public string Folder => ProjectFile.Directory;
-        public string AssetsFolder => Path.Combine(Folder, FileLocations.AssetsSubfolder);
-        public string? RootNamespace => ProjectFile.RootNamespace;
-    
-        // Archived projects don't actively watch files or track live dependencies
-        public ResourceFileWatcher? FileWatcher => null;
-        public bool IsReadOnly => true;
-        public IReadOnlyCollection<DependencyCounter> Dependencies => Array.Empty<DependencyCounter>();
-    }
-
     /// <summary>
     /// A project that failed to load at startup (could not be read or compiled). Kept so the Hub can
     /// surface it and offer recovery instead of the project silently disappearing. Not persisted —
@@ -359,7 +279,6 @@ internal static partial class ProjectSetup
     }
 
     private static readonly HashSet<EditorSymbolPackage> _activePackages = [];
-    internal static readonly List<ArchivedProjectInfo> ArchivedProjects = [];
     internal static readonly List<BrokenProjectInfo> BrokenProjects = [];
     internal static readonly IEnumerable<SymbolPackage> AllPackages = _activePackages;
 

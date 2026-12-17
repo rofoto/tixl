@@ -89,9 +89,7 @@ float4 GetNoiseFromRandom(float2 uv)
     float4 grayScale = (hash.r + hash.g + hash.b) / 3;
     float4 noise = (lerp(grayScale, hash, NoiseColorize) - 0.5) * 2;
 
-    noise = noise < 0
-                ? -pow(-noise, NoiseExponent)
-                : pow(noise, NoiseExponent);
+    noise = select(noise < 0, -pow(-noise, NoiseExponent), pow(noise, NoiseExponent));
 
     // noise += Brightness;
     return noise;
@@ -137,15 +135,15 @@ float4 psMain(vsOutput psInput) : SV_TARGET
 
         // Accumulate blur color
         float f = i / ((float)mipLevelCount);
-        float level = saturate((pow(f + 1 - saturate(BlurImage), 20) + 0.001));
-        blurredSum += level;
-        blurredCol += mipColor * level;
+        float mipWeight = saturate((pow(f + 1 - saturate(BlurImage), 20) + 0.001));
+        blurredSum += mipWeight;
+        blurredCol += mipColor * mipWeight;
 
         // Accumulate glow color
 
-        level = saturate((pow(f + 1 - saturate(GlowBlur), 20) + 0.001));
-        glowSum += level;
-        glowCol += mipColor * level;
+        mipWeight = saturate((pow(f + 1 - saturate(GlowBlur), 20) + 0.001));
+        glowSum += mipWeight;
+        glowCol += mipColor * mipWeight;
     }
     blurredCol /= blurredSum;
     float4 imgCol1 = inputTexture.SampleLevel(clampingSampler, uv2, 0);

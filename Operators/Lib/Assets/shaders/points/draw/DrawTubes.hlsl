@@ -2,15 +2,17 @@
 #include "shared/quat-functions.hlsl"
 #include "shared/point-light.hlsl"
 #include "shared/pbr.hlsl"
+#include "shared/velocity-functions.hlsl"
 
-static const float3 Corners[] = 
+/** x selects the segment's start or end ring, y the side of the quad between two ring vertices. */
+static const float2 Corners[] =
 {
-  float3(0, -1, 0),
-  float3(1, -1, 0), 
-  float3(1,  1, 0), 
-  float3(1,  1, 0), 
-  float3(0,  1, 0), 
-  float3(0, -1, 0),  
+  float2(0, -1),
+  float2(1, -1),
+  float2(1,  1),
+  float2(1,  1),
+  float2(0,  1),
+  float2(0, -1),
 };
 
 cbuffer Transforms : register(b0)
@@ -33,26 +35,20 @@ cbuffer Params : register(b1)
     float Width;
     float Spin;
     float Twist;
-    float TextureMode;
-    float2 TextureRange;    
-    float UseWAsWeight;
-    float UseScale;
-    float CapStart;
-    float CapEnd;
-    float Smooth;
-    float RoundAmount;
-    float SubSegCount;
-    float DistanceScale;
-    float ScaleNearDist;
-    float ScaleFarDist;
-    float MinScale;
+    float WidthFX;
+    float UsePointScale;
+    float CapInset;
+    float FlatAround;
+    float FlatAlong;
+    float Miter;
+    float2 TextureRange;
 };
 
 cbuffer FogParams : register(b2)
 {
     float4 FogColor;
     float FogDistance;
-    float FogBias;   
+    float FogBias;
 }
 
 cbuffer PointLights : register(b3)
@@ -70,281 +66,319 @@ cbuffer PbrParams : register(b4)
     float Metal;
 }
 
-cbuffer Transforms : register(b5)
+cbuffer IntParams : register(b5)
 {
     int SideCount;
+    int TextureMode;
+    int CloseEnds;
 };
 
-
+/** Last frame's transforms of this draw, for the velocity target. */
+cbuffer PreviousTransforms : register(b6)
+{
+    float4x4 PrevCameraToClipSpace;
+    float4x4 PrevClipSpaceToCamera;
+    float4x4 PrevWorldToCamera;
+    float4x4 PrevCameraToWorld;
+    float4x4 PrevWorldToClipSpace;
+    float4x4 PrevClipSpaceToWorld;
+    float4x4 PrevObjectToWorld;
+    float4x4 PrevWorldToObject;
+    float4x4 PrevObjectToCamera;
+    float4x4 PrevObjectToClipSpace;
+};
 
 struct psInput
 {
     float2 texCoord : TEXCOORD;
     float4 pixelPosition : SV_POSITION;
     float3 worldPosition : POSITION;
-    float3x3 tbnToWorld : TBASIS;    
-    float fog:VPOS;
-    float4 color: COLOR;
+    float3x3 tbnToWorld : TBASIS;
+    float fog : VPOS;
+    float4 color : COLOR;
+    float4 clipPosition : CLIPPOSITION;
+    float4 previousClipPosition : PREVIOUSCLIPPOSITION;
+
+    // The normals of this vertex's angle on the rings before, at the start, at the end and after its segment, in
+    // world space, for curved interpolation along the tube.
+    float3 normalBefore : NORMALBEFORE;
+    float3 normalStart : NORMALSTART;
+    float3 normalEnd : NORMALEND;
+    float3 normalAfter : NORMALAFTER;
+    float segmentFraction : SEGMENTFRACTION;
+    float smoothAlong : SMOOTHALONG;
 };
 
 sampler texSampler : register(s0);
 sampler clampedSampler : register(s1);
 
 StructuredBuffer<Point> Points : register(t0);
-//Texture2D<float4> texture2 : register(t1);
 
 Texture2D<float4> BaseColorMap : register(t1);
 Texture2D<float4> EmissiveColorMap : register(t2);
 Texture2D<float4> RSMOMap : register(t3);
 Texture2D<float4> NormalMap : register(t4);
-TextureCube<float4> PrefilteredSpecular: register(t5);
-
-
+TextureCube<float4> PrefilteredSpecular : register(t5);
 Texture2D<float4> BRDFLookup : register(t6);
 
-static const int DrawsPerQuad =6;
-static int DrawsPerStep = DrawsPerQuad * SideCount;
-static const float Tau = 3.141578 * 2;
+// Registers are unique across both stages: Vulkan derives a slot's descriptor type from its declaration, so a
+// buffer and a texture sharing one would bind the wrong type.
 
-float3 getTangent(int i, uint pointCount)
+
+static const int DrawsPerQuad = 6;
+static const float Tau = 3.14159265 * 2;
+
+/** Sharper corners than this keep a narrower joint instead of throwing out long spikes, like SVG's miter limit. */
+static const float MaxMiterStretch = 4;
+
+#include "points/draw/DrawTubesCenterline.hlsl"
+
+/** Per point, the ring orientation and distances from the rotation-minimizing frame pre-pass. VS-only. */
+StructuredBuffer<RingFrame> RingFrames : register(t7);
+
+/** The points one frame earlier, in the same order. Unbound or shorter, points count as not moving. VS-only. */
+StructuredBuffer<Point> PreviousPoints : register(t8);
+
+/** Position of a point along the tube as chosen by TextureMode, before TextureRange: drives both the texture and
+    the twist, so a twisting texture stays aligned with its stripes. */
+float GetCoordinateAlongTube(int pointIndex, uint pointCount)
 {
-    if (pointCount < 2) return float3(1,0,0);
-    if (i == 0)          return Points[1].Position - Points[0].Position;
-    if (i == (int)pointCount - 1) return Points[i].Position - Points[i-1].Position;
-    return (Points[i+1].Position - Points[i-1].Position) * 0.5;
+    // The continuous modes let the distance run on through all lines of the buffer instead of restarting per line.
+    RingFrame frame = RingFrames[pointIndex];
+    bool isContinuous = TextureMode >= 5;
+    float distance = isContinuous ? frame.Line.y : frame.NormalAndDistance.w;
+    float totalDistance = isContinuous ? frame.Line.z : frame.Line.x;
+    bool isNormalized = TextureMode == 4 || TextureMode == 6;
+
+    // Distance is in world units, so points added at a line's end leave the texture before them in place.
+    return TextureMode == 1   ? Points[pointIndex].FX1
+           : TextureMode == 2 ? Points[pointIndex].FX2
+           : TextureMode >= 3 ? (isNormalized ? distance / max(totalDistance, Epsilon) : distance)
+                              : (float)pointIndex / max((float)pointCount - 1, 1);
 }
 
-float3 hermitePos(float3 p0, float3 m0, float3 p1, float3 m1, float t)
+/** How far a point moved since the last frame, or zero without a matching previous point. */
+float3 GetPointMovement(int pointIndex, uint pointCount)
 {
-    float t2 = t*t, t3 = t2*t;
-    return (2*t3-3*t2+1)*p0 + (t3-2*t2+t)*m0 + (-2*t3+3*t2)*p1 + (t3-t2)*m1;
+    uint previousCount, previousStride;
+    PreviousPoints.GetDimensions(previousCount, previousStride);
+    if (previousCount != pointCount)
+        return 0;
+
+    // An unbound buffer reads zeros; a zero rotation marks such a point.
+    Point previousPoint = PreviousPoints[pointIndex];
+    if (dot(previousPoint.Rotation, previousPoint.Rotation) < 1e-6)
+        return 0;
+
+    return Points[pointIndex].Position - previousPoint.Position;
 }
 
-psInput vsMain(uint id: SV_VertexID)
+/** One vertex of a ring: the corner at cornerY of side sideIndex on the ring at a point. */
+struct RingVertex
+{
+    float3 Direction;
+
+    /** Offset from the point for a Width of 1, with the cross-section scale and the miter stretch. */
+    float3 Side;
+
+    float3 Normal;
+    float RingFraction;
+};
+
+RingVertex GetRingVertex(int ringIndex, int sideIndex, float cornerY, uint pointCount)
+{
+    RingVertex vertex;
+    Point ringPoint = Points[ringIndex];
+    float3 direction = CenterlineTangent(ringIndex, pointCount);
+    float3 ringNormal = RingFrames[ringIndex].NormalAndDistance.xyz;
+    ringNormal = SafeNormalize(ringNormal - dot(ringNormal, direction) * direction, AnyPerpendicular(direction));
+
+    // This handedness makes the outside of the tube its front face.
+    float3 ringBinormal = cross(ringNormal, direction);
+    float2 crossSectionScale = UsePointScale > 0.5 ? ringPoint.Scale.yz : 1;
+
+    float ringFraction = (sideIndex + (cornerY * 0.5 + 0.5)) / SideCount;
+    float angleOffset = (Spin + Twist * GetCoordinateAlongTube(ringIndex, pointCount)) * 3.14159265 / 180.0;
+    float angle = ringFraction * Tau + angleOffset;
+
+    // FlatAround turns both edges of a side towards the normal of its center, so at 1 each side reads as one facet.
+    float sideCenterAngle = (sideIndex + 0.5) / SideCount * Tau + angleOffset;
+    float normalAngle = lerp(angle, sideCenterAngle, FlatAround);
+
+    float3 side = ringNormal * (cos(angle) * crossSectionScale.x) + ringBinormal * (sin(angle) * crossSectionScale.y);
+
+    // A round ring in the bisector plane pinches the corner; stretching it along the bend by 1 / cos(half the bend
+    // angle) keeps both segments at their full width.
+    float3 miterAxis = 0;
+    float miterStretch = 1;
+    float3 outgoing = DirectionToDistinctNeighbour(ringIndex, 1, pointCount);
+    float3 incoming = DirectionToDistinctNeighbour(ringIndex, -1, pointCount);
+    if (dot(outgoing, outgoing) > 0.5 && dot(incoming, incoming) > 0.5)
+    {
+        float cosHalfBend = dot(direction, outgoing);
+        float3 bend = outgoing - cosHalfBend * direction;
+        if (dot(bend, bend) > 1e-8)
+        {
+            miterAxis = normalize(bend);
+            float fullStretch = min(1 / max(cosHalfBend, 1 / MaxMiterStretch), MaxMiterStretch);
+            miterStretch = max(lerp(1, fullStretch, Miter), 0.01);
+        }
+    }
+    side += miterAxis * (dot(side, miterAxis) * (miterStretch - 1));
+
+    // The normal of an elliptic cross-section leans towards its narrow axis.
+    float3 normal = SafeNormalize(ringNormal * (cos(normalAngle) / max(crossSectionScale.x, Epsilon))
+                                  + ringBinormal * (sin(normalAngle) / max(crossSectionScale.y, Epsilon)), side);
+
+    // On a mitered joint the average of both segments' normals is the stretched ring's own normal: inverse stretch.
+    vertex.Normal = SafeNormalize(normal + miterAxis * (dot(normal, miterAxis) * (1 / miterStretch - 1)), normal);
+    vertex.Direction = direction;
+    vertex.Side = side;
+    vertex.RingFraction = ringFraction;
+    return vertex;
+}
+
+psInput vsMain(uint id : SV_VertexID)
 {
     uint pointCount, pointStride;
     Points.GetDimensions(pointCount, pointStride);
 
     psInput output;
-    int subSegs = (Smooth >= 0.5) ? (int)SubSegCount : 1;
-    uint tubeVerts = (pointCount - 1) * (uint)subSegs * DrawsPerStep;
-    uint capVertsPerCap = (SideCount + 1) * 3;
-    uint capVerts = capVertsPerCap * 2;
 
-    if (id < tubeVerts)
+    int drawsPerSegment = DrawsPerQuad * SideCount;
+    int segmentIndex = id / drawsPerSegment;
+    int indexInSegment = id % drawsPerSegment;
+    int sideIndex = indexInSegment / DrawsPerQuad;
+    float2 corner = Corners[indexInSegment % DrawsPerQuad];
+
+    // Each ring sits at a point and is shared by the segments on both sides of it, so joints stay closed.
+    int pointIndex = segmentIndex + (int)corner.x;
+    Point linePoint = Points[pointIndex];
+
+    // The draw covers one segment less than there are points; a separator at either end collapses the segment.
+    bool hasSegment = segmentIndex + 1 < (int)pointCount;
+    if (hasSegment)
+        hasSegment = IsLinePoint(segmentIndex, pointCount) && IsLinePoint(segmentIndex + 1, pointCount);
+
+    // Closed ends turn the segment at each line end into a cone: its end ring collapses into a tip on the axis,
+    // which CapInset moves towards the neighbour ring until the cone flattens into a disc.
+    int ringIndex = pointIndex;
+    int tipIndex = pointIndex;
+    bool isCapSegment = false;
+    bool isTip = false;
+    float3 tipPosition = 0;
+    float3 capAxis = 0;
+    float capLength = 0;
+    if (CloseEnds != 0 && hasSegment)
     {
-        int indexInLineStep = id % DrawsPerStep;
-        int cornerIndex = indexInLineStep % DrawsPerQuad;
-        int sideIndex = indexInLineStep / DrawsPerQuad;
+        bool startIsLineEnd = !IsLinePoint(segmentIndex - 1, pointCount);
+        bool endIsLineEnd = !IsLinePoint(segmentIndex + 2, pointCount);
 
-        int subSegId = id / DrawsPerStep;
-        int sourceSeg = subSegId / subSegs;
-        int subIndex = subSegId % subSegs;
-
-float3 cornerFactors = Corners[cornerIndex];
-        float t = (cornerFactors.x < 0.5 ? (float)subIndex : (float)(subIndex + 1)) / (float)subSegs;
-        float f = ((float)sourceSeg + t) / clamp((float)(pointCount - 1), 1.0, 100000.0);
-
-        Point p0 = Points[sourceSeg];
-        Point p1 = Points[sourceSeg + 1];
-
-float3 pos0 = p0.Position;
-        float3 pos1 = p1.Position;
-        float3 pPos;
-        if (Smooth >= 0.5)
+        // A line of two points has no inner ring to close towards, so it stays open.
+        if (startIsLineEnd != endIsLineEnd)
         {
-            float3 m0 = getTangent(sourceSeg, pointCount);
-            float3 m1 = getTangent(sourceSeg + 1, pointCount);
-            pPos = hermitePos(pos0, m0, pos1, m1, t);
+            tipIndex = startIsLineEnd ? segmentIndex : segmentIndex + 1;
+            ringIndex = startIsLineEnd ? segmentIndex + 1 : segmentIndex;
+            float3 basePosition = Points[ringIndex].Position;
+            float3 endPosition = Points[tipIndex].Position;
+            tipPosition = lerp(endPosition, basePosition, CapInset);
+            capAxis = SafeNormalize(endPosition - basePosition, float3(1, 0, 0));
+            capLength = length(tipPosition - basePosition);
+            isCapSegment = true;
+            isTip = pointIndex == tipIndex;
         }
-        else
-        {
-            pPos = lerp(pos0, pos1, t);
-        }
+    }
 
-        float4 q0 = p0.Rotation;
-        float4 q1 = p1.Rotation;
-        if (dot(q0, q1) < 0) q1 = -q1;
-        float4 pointRotation = normalize(lerp(q0, q1, t));
+    // A cap segment takes its frame, width and spin from the ring it closes, so its rim meets that ring exactly.
+    Point ringPoint = Points[ringIndex];
+    RingVertex ringVertex = GetRingVertex(ringIndex, sideIndex, corner.y, pointCount);
+    float3 direction = ringVertex.Direction;
+    float3 normal = ringVertex.Normal;
+    float ringFraction = ringVertex.RingFraction;
 
-        float w0, w1;
-        if (UseScale >= 0.5)
-        {
-            w0 = isnan(p0.Scale.x) ? 1 : p0.Scale.x;
-            w1 = isnan(p1.Scale.x) ? 1 : p1.Scale.x;
-        }
-        else if (UseWAsWeight >= 0.5)
-        {
-            w0 = isnan(p0.FX1) ? 1 : p0.FX1;
-            w1 = isnan(p1.FX1) ? 1 : p1.FX1;
-        }
-        else
-        {
-            w0 = 1; w1 = 1;
-        }
-        float WidthFactor = lerp(w0, w1, t);
-        WidthFactor *= (1.0 + RoundAmount * sin(3.14159265 * t));
+    float widthFactor = WidthFX < 0.5   ? 1
+                        : WidthFX < 1.5 ? ringPoint.FX1
+                                        : ringPoint.FX2;
+    if (!hasSegment)
+        widthFactor = NAN;
 
-        float distFactor = 1.0;
-        if (DistanceScale >= 0.5)
-        {
-            float4 centerCamPos = mul(float4(pPos, 1), ObjectToCamera);
-            float camDist = -centerCamPos.z;
-            float distT = saturate((camDist - ScaleNearDist) / max(ScaleFarDist - ScaleNearDist, 0.001));
-            distFactor = lerp(1.0, MinScale, distT);
-        }
+    float3 radius = ringVertex.Side * Width * widthFactor;
+    float3 pInObject = isTip ? tipPosition : ringPoint.Position + radius;
 
-        float fRing = (sideIndex + (cornerFactors.y / 2 + 0.5)) / SideCount;
-        float angleOffset = (Spin + Twist * f) * 3.14159265 / 180.0;
-        float spinRad = fRing * Tau + angleOffset;
+    // Linear interpolation turns the normal at a constant rate within a segment and changes that rate at every point,
+    // which highlights show as bands. The pixel shader instead follows a curve through the normals of this vertex's
+    // angle on four consecutive rings; line ends repeat their last ring.
+    float3 normalStart = normal;
+    float3 normalEnd = normal;
+    float3 normalBefore = normal;
+    float3 normalAfter = normal;
+    if (hasSegment && !isCapSegment)
+    {
+        int startIndex = segmentIndex;
+        int endIndex = segmentIndex + 1;
+        int beforeIndex = IsLinePoint(startIndex - 1, pointCount) ? startIndex - 1 : startIndex;
+        int afterIndex = IsLinePoint(endIndex + 1, pointCount) ? endIndex + 1 : endIndex;
+        normalStart = pointIndex == startIndex ? normal : GetRingVertex(startIndex, sideIndex, corner.y, pointCount).Normal;
+        normalEnd = pointIndex == endIndex ? normal : GetRingVertex(endIndex, sideIndex, corner.y, pointCount).Normal;
+        normalBefore = beforeIndex == startIndex ? normalStart : GetRingVertex(beforeIndex, sideIndex, corner.y, pointCount).Normal;
+        normalAfter = afterIndex == endIndex ? normalEnd : GetRingVertex(afterIndex, sideIndex, corner.y, pointCount).Normal;
+    }
 
-        float3 side = float3(0, cos(spinRad), sin(spinRad));
-        float3 radiusOffset = qRotateVec3(side, pointRotation) * Width * WidthFactor * distFactor;
+    float3x3 objectToWorldRotation = (float3x3)ObjectToWorld;
+    output.normalBefore = mul(normalBefore, objectToWorldRotation);
+    output.normalStart = mul(normalStart, objectToWorldRotation);
+    output.normalEnd = mul(normalEnd, objectToWorldRotation);
+    output.normalAfter = mul(normalAfter, objectToWorldRotation);
+    output.segmentFraction = corner.x;
+    output.smoothAlong = isCapSegment ? 0 : 1 - FlatAlong;
 
-        float3 pInObject = pPos + radiusOffset;
-
-        output.texCoord = float2( f * (TextureRange.y - TextureRange.x) + TextureRange.x,
-        fRing);
-
-        float3 tangent = normalize(qRotateVec3(float3(1,0,0), pointRotation));
-        float3 normal = normalize(qRotateVec3(float3(0, cos(spinRad), sin(spinRad)), pointRotation));
-        float3 bitangent = normalize(cross(tangent, normal));
-        float3x3 TBN = float3x3(
-            tangent,
-            bitangent,
-            normal
-            );
-        TBN = mul(TBN, (float3x3)ObjectToWorld);
-        output.tbnToWorld = TBN;
-
-        output.worldPosition =  mul(float4(pInObject,1), ObjectToWorld);
-        output.pixelPosition = mul(float4(pInObject,1), ObjectToClipSpace);
-
-        float4 posInCamera = mul(float4(pInObject,1), ObjectToCamera);
-        output.fog = pow(saturate(-posInCamera.z/FogDistance), FogBias);
-        output.color = Color * lerp(p0.Color, p1.Color, t);
+    // FlatAlong turns the normal from across the bend at the point to across this segment, so at 1 each segment
+    // shades like a straight cylinder piece. A cone's surface tilts towards its axis by its radius over its length.
+    if (isCapSegment)
+    {
+        normal = SafeNormalize(normal * capLength + capAxis * length(radius), capAxis);
     }
     else
     {
-        uint capId = id - tubeVerts;
-        uint capIndex = capId / capVertsPerCap;
-        uint triLocalId = capId % capVertsPerCap;
-        uint triInCap = triLocalId / 3;
-        uint vertInTri = triLocalId % 3;
-
-        Point p;
-        float3 capNormal;
-        bool capEnabled;
-
-        if (capIndex == 1)
-        {
-            p = Points[pointCount - 1];
-            capNormal = -normalize(qRotateVec3(float3(1, 0, 0), p.Rotation));
-            capEnabled = CapEnd >= 0.5;
-        }
-        else
-        {
-            p = Points[0];
-            capNormal = normalize(qRotateVec3(float3(1, 0, 0), p.Rotation));
-            capEnabled = CapStart >= 0.5;
-        }
-
-        float WidthFactor;
-        if (UseScale >= 0.5)
-        {
-            WidthFactor = isnan(p.Scale.x) ? 1 : p.Scale.x;
-        }
-        else if (UseWAsWeight >= 0.5)
-        {
-            WidthFactor = isnan(p.FX1) ? 1 : p.FX1;
-        }
-        else
-        {
-            WidthFactor = 1;
-        }
-        float radius = Width * WidthFactor;
-        if (DistanceScale >= 0.5)
-        {
-            float4 capCamPos = mul(float4(p.Position, 1), ObjectToCamera);
-            float camDist = -capCamPos.z;
-            float distT = saturate((camDist - ScaleNearDist) / max(ScaleFarDist - ScaleNearDist, 0.001));
-            radius *= lerp(1.0, MinScale, distT);
-        }
-
-        uint rimIndex;
-        if (vertInTri == 0)
-        {
-            rimIndex = 0xFFFFFFFF;
-        }
-        else if (vertInTri == 1)
-        {
-            rimIndex = triInCap;
-        }
-        else
-        {
-            rimIndex = triInCap + 1;
-        }
-
-        float3 pInObject;
-        float3 tangent;
-        float3 normal;
-        float3 bitangent;
-        float2 texCoord;
-
-        if (!capEnabled)
-        {
-            pInObject = p.Position;
-            tangent = normalize(qRotateVec3(float3(0, 1, 0), p.Rotation));
-            normal = float3(0, 0, 0);
-            bitangent = normalize(cross(normal, tangent));
-            texCoord = float2(0, 0);
-        }
-        else if (rimIndex == 0xFFFFFFFF)
-        {
-            pInObject = p.Position;
-            tangent = normalize(qRotateVec3(float3(0, 1, 0), p.Rotation));
-            normal = capNormal;
-            bitangent = normalize(cross(normal, tangent));
-            texCoord = float2(0.5, 0.5);
-        }
-        else
-        {
-            float capF = (capIndex == 1) ? 1.0 : 0.0;
-            float capAngleOffset = (Spin + Twist * capF) * 3.14159265 / 180.0;
-            float colF = (float)(rimIndex % (SideCount + 1));
-            float angle = colF / SideCount * Tau + capAngleOffset;
-            float3 dir = float3(0, cos(angle), sin(angle));
-            pInObject = p.Position + qRotateVec3(dir, p.Rotation) * radius;
-
-            tangent = normalize(qRotateVec3(float3(0, -sin(angle), cos(angle)), p.Rotation));
-            normal = capNormal;
-            bitangent = normalize(cross(normal, tangent));
-            texCoord = float2(colF / SideCount, colF / SideCount);
-        }
-
-        output.texCoord = texCoord;
-
-        float3x3 TBN = float3x3(
-            tangent,
-            bitangent,
-            normal
-            );
-        TBN = mul(TBN, (float3x3)ObjectToWorld);
-        output.tbnToWorld = TBN;
-
-        output.worldPosition = mul(float4(pInObject, 1), ObjectToWorld);
-        output.pixelPosition = mul(float4(pInObject, 1), ObjectToClipSpace);
-
-        float4 posInCamera = mul(float4(pInObject, 1), ObjectToCamera);
-        output.fog = pow(saturate(-posInCamera.z / FogDistance), FogBias);
-        output.color = Color * p.Color;
+        int nextIndex = min(segmentIndex + 1, (int)pointCount - 1);
+        float3 segmentDirection = SafeNormalize(Points[nextIndex].Position - Points[segmentIndex].Position, direction);
+        float3 acrossSegment = normal - dot(normal, segmentDirection) * segmentDirection;
+        normal = SafeNormalize(lerp(normal, acrossSegment, FlatAlong), normal);
     }
 
+    float u = GetCoordinateAlongTube(pointIndex, pointCount);
+    output.texCoord = float2(lerp(TextureRange.x, TextureRange.y, u), ringFraction);
+
+    float3x3 TBN = float3x3(direction, normalize(cross(direction, normal)), normal);
+    output.tbnToWorld = mul(TBN, (float3x3)ObjectToWorld);
+
+    output.worldPosition = mul(float4(pInObject, 1), ObjectToWorld).xyz;
+    output.pixelPosition = mul(float4(pInObject, 1), ObjectToClipSpace);
+
+    // Rings move with their point; a cap's tip moves like the point it sits between. Ring rotation and width changes
+    // are left out, as for point sprites.
+    float3 ringMovement = GetPointMovement(ringIndex, pointCount);
+    float3 movement = isTip ? lerp(GetPointMovement(tipIndex, pointCount), ringMovement, CapInset) : ringMovement;
+    float4 previousClipPosition = mul(float4(pInObject - movement, 1), PrevObjectToClipSpace);
+    float4 centerClipPosition = mul(float4(ringPoint.Position, 1), ObjectToClipSpace);
+    float4 previousCenterClipPosition = mul(float4(ringPoint.Position - ringMovement, 1), PrevObjectToClipSpace);
+    output.clipPosition = output.pixelPosition;
+    output.previousClipPosition = PreviousClipUnlessJumped(previousClipPosition, centerClipPosition, previousCenterClipPosition);
+
+    float4 posInCamera = mul(float4(pInObject, 1), ObjectToCamera);
+    output.fog = pow(saturate(-posInCamera.z / FogDistance), FogBias);
+    output.color = Color * linePoint.Color;
     return output;
 }
 
+struct psOutput
+{
+    float4 Color : SV_Target0;
+    float4 Normal : SV_Target1;
+    float4 Velocity : SV_Target2;
+};
 
-float4 psMain(psInput pin) : SV_TARGET
+psOutput psMain(psInput pin, bool isFrontFace : SV_IsFrontFace)
 {
     // Sample input textures to get shading model params.
     float4 albedo = BaseColorMap.Sample(texSampler, pin.texCoord).rgba;
@@ -354,7 +388,7 @@ float4 psMain(psInput pin) : SV_TARGET
     float occlusion = roughnessMetallicOcclusion.z;
 
     // Outgoing light direction (vector from world-space fragment position to the "eye").
-    float3 eyePosition =  mul( float4(0,0,0,1), CameraToWorld);
+    float3 eyePosition =  mul( float4(0,0,0,1), CameraToWorld).xyz;
     float3 Lo = normalize(eyePosition - pin.worldPosition);
 
     // Get current fragment's normal and transform to world space.
@@ -362,7 +396,19 @@ float4 psMain(psInput pin) : SV_TARGET
 
 
     //return float4(pin.tbnToWorld[0],1);
-    N = normalize(mul(N,pin.tbnToWorld));
+    // The curve through four rings minus the straight blend between the two that the TBN carries.
+    float t = pin.segmentFraction;
+    float3 curvedNormal = 0.5 * (2 * pin.normalStart
+                                 + (pin.normalEnd - pin.normalBefore) * t
+                                 + (2 * pin.normalBefore - 5 * pin.normalStart + 4 * pin.normalEnd - pin.normalAfter) * t * t
+                                 + (3 * pin.normalStart - pin.normalBefore - 3 * pin.normalEnd + pin.normalAfter) * t * t * t);
+    float3x3 tbnToWorld = pin.tbnToWorld;
+    tbnToWorld[2] += (curvedNormal - lerp(pin.normalStart, pin.normalEnd, t)) * pin.smoothAlong;
+    N = normalize(mul(N, tbnToWorld));
+
+    // Back faces of geometry drawn without culling need the normal facing the viewer.
+    if (!isFrontFace)
+        N = -N;
     //return float4(N.xyz,1);
 
 
@@ -372,17 +418,17 @@ float4 psMain(psInput pin) : SV_TARGET
     float3 Lr = 2.0 * cosLo * N - Lo;
 
     // Fresnel reflectance at normal incidence (for metals use albedo color).
-    float3 F0 = lerp(Fdielectric, albedo, metalness);
+    float3 F0 = lerp(Fdielectric, albedo.rgb, metalness);
 
     // Direct lighting calculation for analytical lights.
     float3 directLighting = 0.0;
-    for(uint i=0; i < ActiveLightCount; ++i)
+    for(uint i=0; i < (uint)ActiveLightCount; ++i)
     {
     float3 Lvec = Lights[i].position - pin.worldPosition;
     float distance = length(Lvec);
     float3 L = Lvec / max(distance, 1e-4);
     float intensity = Lights[i].intensity / (pow(distance/Lights[i].range, Lights[i].decay) + 1);
-    float3 Lradiance = Lights[i].color * intensity;
+    float3 Lradiance = Lights[i].color.rgb * intensity;
 
     float3 Lh = normalize(L + Lo);
     float cosLi = max(0.0, dot(N, L));
@@ -469,5 +515,9 @@ float4 psMain(psInput pin) : SV_TARGET
     litColor.rgb = lerp(litColor.rgb, FogColor.rgb, pin.fog * FogColor.a);
     litColor += float4(EmissiveColorMap.Sample(texSampler, pin.texCoord).rgb * EmissiveColor.rgb, 0);
     litColor.a *= albedo.a;
-    return litColor;
+    psOutput output;
+    output.Color = litColor;
+    output.Normal = float4(N, 1);
+    output.Velocity = EncodeVelocity(pin.clipPosition, pin.previousClipPosition, CameraToClipSpace, PrevCameraToClipSpace);
+    return output;
 }

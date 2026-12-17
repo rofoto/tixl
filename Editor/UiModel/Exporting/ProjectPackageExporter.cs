@@ -8,6 +8,7 @@ using T3.Core.Operator.Slots;
 using T3.Core.Resource.Assets;
 using T3.Core.Settings;
 using T3.Core.Video;
+using T3.Editor.Compilation;
 using T3.Editor.Gui.InputUi.SimpleInputUis;
 using ShaderCompiler = T3.Core.Resource.ShaderCompiling.ShaderCompiler;
 
@@ -70,7 +71,7 @@ internal static class ProjectPackageExporter
         analysis = new Analysis
                        {
                            Project = project,
-                           PackageId = project.CsProjectFile.RootNamespace,
+                           PackageId = project.CsProjectFile.ExtensionId,
                            VersionString = project.CsProjectFile.VersionString,
                            CrossProjectReferences = crossProjectReferences,
                            TotalSymbolCount = project.Symbols.Count,
@@ -162,39 +163,31 @@ internal static class ProjectPackageExporter
     #region dependency and reachability analysis
     /// <summary>
     /// Records the external operator packages used by the project's symbols (restricted to
-    /// <paramref name="keptSymbolIds"/> when set). References into other user projects are
-    /// unsupported and reported separately.
+    /// <paramref name="keptSymbolIds"/> when set), keyed by their extension id. Other user projects are only
+    /// allowed when the project declares them as dependencies; undeclared ones are reported separately.
     /// </summary>
     private static void CollectDependencies(EditableSymbolProject project, HashSet<Guid>? keptSymbolIds,
                                             Dictionary<string, Version> dependencies, List<string> crossProjectReferences)
     {
-        foreach (var symbol in project.Symbols.Values)
+        var declared = project.CsProjectFile.GetDependencies();
+        var usageCounts = new Dictionary<SymbolPackage, int>();
+        PackageDependencies.CollectUsedPackages(project, keptSymbolIds, usageCounts);
+
+        foreach (var package in usageCounts.Keys)
         {
-            if (keptSymbolIds != null && !keptSymbolIds.Contains(symbol.Id))
-                continue;
-
-            foreach (var child in symbol.Children.Values)
+            var isSharedPackage = package.IsReadOnly || package is EditableSymbolProject { IsBuiltIn: true };
+            if (!isSharedPackage && !PackageDependencies.IsDeclared(declared, package))
             {
-                var childPackage = child.Symbol.SymbolPackage;
-                if (childPackage == project)
-                    continue;
+                var count = usageCounts[package];
+                crossProjectReferences.Add($"{PackageDependencies.GetTitle(package)}: {count} {(count == 1 ? "symbol" : "symbols")} used, not declared");
+                continue;
+            }
 
-                var isSharedPackage = childPackage.IsReadOnly || childPackage is EditableSymbolProject { IsBuiltIn: true };
-                if (!isSharedPackage)
-                {
-                    crossProjectReferences.Add($"[{symbol.Name}] uses [{child.Symbol.Name}] from project \"{childPackage.DisplayName}\"");
-                    continue;
-                }
-
-                var identity = childPackage.RootNamespace;
-                var version = childPackage.AssemblyInformation.TryGetReleaseInfo(out var releaseInfo)
-                                  ? releaseInfo.Version
-                                  : new Version(1, 0, 0);
-
-                if (!dependencies.TryGetValue(identity, out var known) || version > known)
-                {
-                    dependencies[identity] = version;
-                }
+            var identity = PackageDependencies.GetId(package);
+            var version = PackageDependencies.GetVersion(package);
+            if (!dependencies.TryGetValue(identity, out var known) || version > known)
+            {
+                dependencies[identity] = version;
             }
         }
     }
@@ -460,7 +453,29 @@ internal static class ProjectPackageExporter
             }
         }
 
+        // Helper code outside Symbols/ (Utils/ by convention) compiles into the package too
+        var includedSubdirectories = new HashSet<string>(IncludedSubdirectories, StringComparer.OrdinalIgnoreCase);
+        foreach (var directory in Directory.EnumerateDirectories(projectFolder))
+        {
+            var directoryName = Path.GetFileName(directory);
+            if (includedSubdirectories.Contains(directoryName) || IsExcludedFromCompile(directoryName))
+                continue;
+
+            foreach (var path in Directory.EnumerateFiles(directory, "*.cs", SearchOption.AllDirectories))
+            {
+                var fullPath = Path.GetFullPath(path);
+                if (!excludedFiles.Contains(fullPath))
+                    files.Add((fullPath, Path.GetRelativePath(projectFolder, fullPath)));
+            }
+        }
+
         return files;
+    }
+
+    /** Top-level folders a TiXL project file excludes from compiling: build output and machine-local folders. */
+    private static bool IsExcludedFromCompile(string directoryName)
+    {
+        return directoryName.StartsWith('.') || _foldersExcludedFromCompile.Contains(directoryName);
     }
 
     /// <summary>
@@ -481,11 +496,17 @@ internal static class ProjectPackageExporter
         sb.AppendLine("""<?xml version="1.0" encoding="utf-8"?>""");
         sb.AppendLine("""<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">""");
         sb.AppendLine("  <metadata>");
+        var projectFile = analysis.Project.CsProjectFile;
+        var description = projectFile.GetPackageProperty(PropertyType.Description)
+                          ?? $"TiXL project package \"{analysis.PackageId}\". Source-only: the TiXL editor compiles it at startup like any local project.";
         sb.AppendLine($"    <id>{XmlEscape(analysis.PackageId)}</id>");
         sb.AppendLine($"    <version>{XmlEscape(analysis.VersionString)}</version>");
+        if (projectFile.GetPackageProperty(PropertyType.Title) is { } title)
+            sb.AppendLine($"    <title>{XmlEscape(title)}</title>");
         sb.AppendLine($"    <authors>{XmlEscape(author)}</authors>");
-        sb.AppendLine($"    <description>TiXL project package \"{XmlEscape(analysis.PackageId)}\". "
-                      + "Source-only: the TiXL editor compiles it at startup like any local project.</description>");
+        sb.AppendLine($"    <description>{XmlEscape(description)}</description>");
+        if (projectFile.GetPackageProperty(PropertyType.PackageLicenseExpression) is { } licence)
+            sb.AppendLine($"    <license type=\"expression\">{XmlEscape(licence)}</license>");
         sb.AppendLine("    <tags>tixl project</tags>");
         sb.AppendLine("    <packageTypes>");
         sb.AppendLine("""      <packageType name="TixlProject" />""");
@@ -608,4 +629,9 @@ internal static class ProjectPackageExporter
                    ? $"{bytes / (1024.0 * 1024.0):0.0} MB"
                    : $"{bytes / 1024.0:0.0} KB";
     }
+
+    private static readonly HashSet<string> _foldersExcludedFromCompile = new(StringComparer.OrdinalIgnoreCase)
+                                                                              {
+                                                                                  "bin", "obj", "Export", "Render", "Screenshots",
+                                                                              };
 }

@@ -6,7 +6,7 @@ cbuffer ParamConstants : register(b0)
     float Scale;    // 4
     float Rotation; // 5
 
-    float RepeatMode; // 6
+    float2 Pivot; // 6
 }
 
 cbuffer IntParams : register(b2)
@@ -44,7 +44,7 @@ float4 psMain(vsOutput psInput) : SV_TARGET
 {
     float height, width;
     ImageA.GetDimensions(height, width);
-    float2 aspect2 = width / height;
+    float aspect2 = width / height;
 
     float2 uv = psInput.texCoord;
 
@@ -55,6 +55,10 @@ float4 psMain(vsOutput psInput) : SV_TARGET
     float2 offset = Offset * float2(-1, 1); // translation on X will match the user's movement
     p += offset;
     p -= 0.5;
+
+    // Scale and rotate around the pivot, so moving it alone leaves the image in place.
+    float2 pivot = Pivot * float2(1, -1);
+    p -= pivot;
 
     // Rotate
     float imageRotationRad = (-Rotation - 90) / 180 * 3.141578;
@@ -70,6 +74,7 @@ float4 psMain(vsOutput psInput) : SV_TARGET
 
     p.x *= aspect2 / sourceAspectRatio;
     p *= divisions;
+    p += pivot;
 
     // float2 samplePos = (RepeatMode > 3.5) ? p
     //                                       : p + 0.5;

@@ -2,6 +2,7 @@
 #include "shared/quat-functions.hlsl"
 #include "shared/point-light.hlsl"
 #include "shared/pbr.hlsl"
+#include "shared/velocity-functions.hlsl"
 #include "shared/hash-functions.hlsl"
 
 cbuffer Transforms : register(b0)
@@ -24,7 +25,7 @@ cbuffer Params : register(b1)
 
     float Scale;
     float AlphaCutOff;
-    float UseFlatShading;
+    float ShadingMode; // 0 default, 1 flat, 2 unlit
     float SpecularAA;
 };
 
@@ -63,6 +64,21 @@ cbuffer FieldParams : register(b6)
     /*{FLOAT_PARAMS}*/
 };
 
+/** Last frame's transforms of this draw, for the velocity target. */
+cbuffer PreviousTransforms : register(b7)
+{
+    float4x4 PrevCameraToClipSpace;
+    float4x4 PrevClipSpaceToCamera;
+    float4x4 PrevWorldToCamera;
+    float4x4 PrevCameraToWorld;
+    float4x4 PrevWorldToClipSpace;
+    float4x4 PrevClipSpaceToWorld;
+    float4x4 PrevObjectToWorld;
+    float4x4 PrevWorldToObject;
+    float4x4 PrevObjectToCamera;
+    float4x4 PrevObjectToClipSpace;
+};
+
 struct psInput
 {
     float2 texCoord : TEXCOORD;
@@ -71,12 +87,17 @@ struct psInput
     float3 worldPosition : POSITION;
     float3x3 tbnToWorld : TBASIS;
     float fog : VPOS;
+    float4 clipPosition : CLIP_POSITION;
+    float4 previousClipPosition : PREVIOUS_CLIP_POSITION;
 };
 
 struct psOutput
 {
     float4 Color : SV_Target0;
     float4 Normal : SV_Target1;
+    float4 Velocity : SV_Target2;
+    float4 BaseColor : SV_Target3;
+    float4 Material : SV_Target4;
 };
 
 sampler WrappedSampler : register(s0);
@@ -92,6 +113,23 @@ Texture2D<float4> RSMOMap : register(t5);
 Texture2D<float4> NormalMap : register(t6);
 TextureCube<float4> PrefilteredSpecular : register(t7);
 Texture2D<float4> BRDFLookup : register(t8);
+
+/** The points one frame earlier, in the same order. Unbound or shorter, instances fall back to their current point. */
+StructuredBuffer<Point> PreviousPoints : register(t9);
+
+/** Places a mesh vertex at a point: scale, the point's rotation, then its position. */
+float4 PlaceAtPoint(float3 vertexPosition, Point p, out float4x4 orientationMatrix)
+{
+    float sizeFactor = ScaleFactorMode == 0
+                           ? 1
+                       : (ScaleFactorMode == 1) ? p.FX1
+                                                : p.FX2;
+
+    float3 s = Scale * sizeFactor * (UsePointScale ? p.Scale : 1);
+    orientationMatrix = transpose(qToMatrix(normalize(p.Rotation)));
+    float4 posInObject = mul(float4(vertexPosition * s, 1), orientationMatrix);
+    return posInObject + float4(p.Position, 0);
+}
 
 psInput vsMain(uint id
                : SV_VertexID)
@@ -112,25 +150,30 @@ psInput vsMain(uint id
     int instanceIndex = id / verticesPerInstance;
 
     PbrVertex vertex = PbrVertices[FaceIndices[faceIndex][faceVertexIndex]];
-    float4 posInObject = float4(vertex.Position, 1);
+    Point currentPoint = Points[instanceIndex];
 
-
-    float sizeFactor = ScaleFactorMode == 0
-                           ? 1
-                       : (ScaleFactorMode == 1) ? Points[instanceIndex].FX1
-                                                : Points[instanceIndex].FX2;
-
-    float3 s = Scale * sizeFactor * (UsePointScale ? Points[instanceIndex].Scale : 1);
-
-    posInObject.xyz *= s; //(0, resizeFromW) * Scale * resizeFromStretch;
-    float4x4 orientationMatrix = transpose(qToMatrix(normalize(Points[instanceIndex].Rotation)));
-    posInObject = mul(float4(posInObject.xyz, 1), orientationMatrix);
-
-    posInObject += float4(Points[instanceIndex].Position, 0);
-    output.color = Points[instanceIndex].Color;
+    float4x4 orientationMatrix;
+    float4 posInObject = PlaceAtPoint(vertex.Position, currentPoint, orientationMatrix);
+    output.color = currentPoint.Color;
 
     float4 posInClipSpace = mul(posInObject, ObjectToClipSpace);
     output.pixelPosition = posInClipSpace;
+    output.clipPosition = posInClipSpace;
+
+    // An unbound or shorter buffer reads zeros; a zero rotation marks such a point.
+    uint previousCount, previousStride;
+    PreviousPoints.GetDimensions(previousCount, previousStride);
+    Point previousPoint = currentPoint;
+    if ((uint)instanceIndex < previousCount)
+    {
+        Point candidate = PreviousPoints[instanceIndex];
+        if (dot(candidate.Rotation, candidate.Rotation) > 1e-6)
+            previousPoint = candidate;
+    }
+
+    float4x4 previousOrientation;
+    float4 previousPosInObject = PlaceAtPoint(vertex.Position, previousPoint, previousOrientation);
+    output.previousClipPosition = mul(previousPosInObject, PrevObjectToClipSpace);
     
     // Texture Coordinates
     float2 uv = vertex.TexCoord;
@@ -165,7 +208,7 @@ psInput vsMain(uint id
         normalize(TBN._m10_m11_m12),
         normalize(TBN._m20_m21_m22));
 
-    output.worldPosition = mul(posInObject, ObjectToWorld);
+    output.worldPosition = mul(posInObject, ObjectToWorld).xyz;
 
     // Fog
     if (FogDistance > 0)
@@ -182,7 +225,7 @@ psInput vsMain(uint id
 /*{GLOBALS}*/
 
 //=== Additional Resources ==========================================
-/*{RESOURCES(t9)}*/
+/*{RESOURCES(t10)}*/
 
 //=== Field functions ===============================================
 /*{FIELD_FUNCTIONS}*/
@@ -209,10 +252,13 @@ float GetDistance(float3 p3)
 
 #include "shared/pbr-render.hlsl"
 
+/** Set by psMain. Back faces of meshes drawn without culling need their normal flipped to face the viewer. */
+static bool IsFrontFacing = true;
+
 float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
 {
     float3 N;
-    if (UseFlatShading > 0.5)
+    if (ShadingMode > 0.5 && ShadingMode < 1.5)
     {
         // Flat shading: calculate geometric normal from world position derivatives
         float3 dpdx = ddx(pin.worldPosition);
@@ -238,11 +284,15 @@ float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
         float4 normalMap = NormalMap.Sample(WrappedSampler, pin.texCoord);
         N = normalize(2.0 * normalMap.rgb - 1.0);
         N = normalize(mul(N, tbnToWorld));
+
+        // The flat shading branch derives its normal from screen-space derivatives, which already faces the viewer.
+        if (!IsFrontFacing)
+            N = -N;
     }
     return N;
 }
 
-// inline float3 AdjustRoughnessForSpecularAA(float baseRoughness)
+// inline float AdjustRoughnessForSpecularAA(float baseRoughness)
 // {
 //  // --- Specular anti-aliasing ---
 //     // Compute normal variance using screen-space derivatives and increase roughness accordingly.
@@ -258,8 +308,9 @@ float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
 //     return saturate(adjustedR);
 // }
 
-psOutput psMain(psInput pin) : SV_TARGET
+psOutput psMain(psInput pin, bool isFrontFace : SV_IsFrontFace)
 {
+    IsFrontFacing = isFrontFace;
     psOutput output;
 
     float4 roughnessMetallicOcclusion = RSMOMap.Sample(WrappedSampler, pin.texCoord);
@@ -277,9 +328,20 @@ psOutput psMain(psInput pin) : SV_TARGET
     float4 eyePosition = mul(float4(0, 0, 0, 1), CameraToWorld);
     frag.Lo = normalize(eyePosition.xyz - frag.worldPosition);
 
-    float4 litColor = ComputePbr();
+    float4 litColor;
+    if (ShadingMode > 1.5)
+    {
+        // Unlit: the texture as it is, e.g. a video that must keep its exact colors.
+        litColor = frag.albedo * Color;
+        litColor.rgb = lerp(litColor.rgb, FogColor.rgb, frag.fog * FogColor.a);
+    }
+    else
+    {
+        litColor = ComputePbr();
+    }
 
-    litColor.rgba *= GetField(float4(pin.worldPosition.xyz, 0));
+    float4 fieldColor = GetField(float4(pin.worldPosition.xyz, 0));
+    litColor.rgba *= fieldColor;
 
     if (AlphaCutOff > 0 && litColor.a < AlphaCutOff)
     {
@@ -289,6 +351,8 @@ psOutput psMain(psInput pin) : SV_TARGET
     output.Color = litColor;
 
     output.Normal = float4 (frag.N,1);
+    output.Velocity = EncodeVelocity(pin.clipPosition, pin.previousClipPosition, CameraToClipSpace, PrevCameraToClipSpace);
+    GetMaterialTargets(fieldColor.rgb, 1, output.BaseColor, output.Material);
     
     return output;
 }

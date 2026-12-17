@@ -2,6 +2,7 @@
 #include "shared/quat-functions.hlsl"
 #include "shared/point-light.hlsl"
 #include "shared/pbr.hlsl"
+#include "shared/velocity-functions.hlsl"
 
 cbuffer Params : register(b0)
 {
@@ -63,12 +64,41 @@ cbuffer PbrParams : register(b5)
     float Metal;
 }
 
+/** Last frame's transforms of this draw, for the velocity target. */
+cbuffer PreviousTransforms : register(b6)
+{
+    float4x4 PrevCameraToClipSpace;
+    float4x4 PrevClipSpaceToCamera;
+    float4x4 PrevWorldToCamera;
+    float4x4 PrevCameraToWorld;
+    float4x4 PrevWorldToClipSpace;
+    float4x4 PrevClipSpaceToWorld;
+    float4x4 PrevObjectToWorld;
+    float4x4 PrevWorldToObject;
+    float4x4 PrevObjectToCamera;
+    float4x4 PrevObjectToClipSpace;
+};
+
+/** Set by [SetShadow] for the draws inside it. Elsewhere all 0, so the transparent ShadowColor skips the lookup. */
+cbuffer ShadowParams : register(b7)
+{
+    float4x4 WorldToLightClipSpace;
+    float4 ShadowColor; // Alpha is the strength
+    float ShadowBias;
+    float ShadowNormalOffset; // In shadow map texels
+    float ShadowTexelSizePerW;
+    float ShadowSpotCosInner;
+    float ShadowSpotCosOuter; // Below -1 when the shadow doesn't come from a spot light
+    float ShadowTanHalfFieldOfView;
+};
+
 Texture2D<float4> BaseColorMap : register(t0);
 Texture2D<float4> EmissiveColorMap : register(t1);
 Texture2D<float4> RSMOMap : register(t2);
 Texture2D<float4> NormalMap : register(t3);
 Texture2D<float4> BRDFLookup : register(t4);
 TextureCube<float4> PrefilteredSpecular : register(t5);
+Texture2D<float> ShadowMap : register(t6);
 
 sampler ClampedSampler : register(s0);
 sampler WrappedSampler : register(s1);
@@ -117,7 +147,7 @@ vsOutput vsMain4(uint vertexId : SV_VertexID)
 }
 
 //=== Additional Resources ==========================================
-/*{RESOURCES(t6)}*/
+/*{RESOURCES(t7)}*/
 
 //=== Global functions ==============================================
 /*{GLOBALS}*/
@@ -162,6 +192,9 @@ struct PSOutput
 {
     float4 color : SV_Target0;
     float4 Normal : SV_Target1;
+    float4 Velocity : SV_Target2;
+    float4 BaseColor : SV_Target3;
+    float4 Material : SV_Target4;
     float depth : SV_Depth;
 };
 
@@ -178,6 +211,9 @@ float3 UnpackNormal(float4 packedNormal)
     return normalize(normal);
 }
 
+static float SdfSpecular = 1;
+#define PBR_SPECULAR SdfSpecular
+#include "shared/shadow-receive.hlsl"
 #include "shared/pbr-render.hlsl"
 
 static const float3 w1 = float3(+1, -1, -1);
@@ -379,14 +415,23 @@ TriPlanarN TriplanarNormal2(float3 p, float h, float scale, Texture2D texN, Samp
 PSOutput psMain(vsOutput input)
 {
     float3 eye=CameraToWorld[3].xyz;
+    float2 clipXY = (input.texCoord.xy * 2 - 1) * float2(1, -1);
     float3 dp=normalize(
         mul(
-            float4(mul( float4((input.texCoord.xy*2-1) * float2(1,-1), 0, 1), 
+            float4(mul( float4(clipXY, 0, 1), 
                         ClipSpaceToCamera).xy,-1,0
             ),
             CameraToWorld        
         ).xyz
     );
+
+    // Orthographic cameras, like the shadow camera of a directional light, cast parallel rays from the near plane.
+    bool isOrthographic = CameraToClipSpace._34 == 0;
+    if (isOrthographic)
+    {
+        dp = -normalize(CameraToWorld[2].xyz);
+        eye = mul(float4(clipXY, 0, 1), ClipSpaceToWorld).xyz;
+    }
 
     //float3 eye = input.worldTViewPos;
 
@@ -442,6 +487,19 @@ PSOutput psMain(vsOutput input)
     float3 fieldPos = r.fieldPos;
     float3 absN = abs(normal);
 
+#ifndef MAPPING_GLOBAL_TRIPLANAR
+#define MAPPING_GLOBAL_TRIPLANAR 0
+#endif
+#ifndef MAPPING_LOCAL_TRIPLANAR
+#define MAPPING_LOCAL_TRIPLANAR 0
+#endif
+#ifndef MAPPING_XY
+#define MAPPING_XY 0
+#endif
+#ifndef MAPPING_XZ
+#define MAPPING_XZ 0
+#endif
+
 #if MAPPING_GLOBAL_TRIPLANAR
     float2 uv = (absN.x > absN.y && absN.x > absN.z) ? p.yz / TextureScale : (absN.y > absN.z) ? p.zx / TextureScale
                                                                                                : p.xy / TextureScale;
@@ -465,21 +523,32 @@ PSOutput psMain(vsOutput input)
     //frag.Roughness = SpecularAA;
     //frag.Roughness = saturate(roughnessMetallicOcclusion.x + Roughness);
 
-    frag.Metalness = saturate(roughnessMetallicOcclusion.y + Metal);
+    // Per-object materials from [SetSDFMaterial]: pass 2 holds roughness, metal and specular, pass 3 how much of each
+    // is not set there (field generators default to 1). Blends mix both passes alike, so the set part can be recovered.
+    float3 sdfMaterial = GetField(float4(p, 2)).rgb;
+    float3 notSet = saturate(GetField(float4(p, 3)).rgb);
+    float3 setMaterial = (sdfMaterial - notSet) / max(1 - notSet, 1e-4);
+    float3 parameterMaterial = float3(roughnessMetallicOcclusion.x + Roughness, roughnessMetallicOcclusion.y + Metal, Specular);
+    float3 material = lerp(setMaterial, parameterMaterial, notSet);
+    SdfSpecular = max(material.z, 0);
+
+    frag.Metalness = saturate(material.y);
     frag.Occlusion = roughnessMetallicOcclusion.z;
     frag.albedo = BaseColorMap.Sample(WrappedSampler, uv);
     frag.uv = uv;
     frag.N = normal;
     frag.Lo = -dp;
-    frag.worldPosition = mul(float4(p, 1), ObjectToWorld);
+    frag.worldPosition = p;
+    frag.fog = 0;
 
-    frag.Roughness = AdjustRoughnessForSpecularAA(roughnessMetallicOcclusion.x + Roughness, SpecularAA);
+    frag.Roughness = AdjustRoughnessForSpecularAA(material.x, SpecularAA);
     
     float4 litColor = ComputePbr();
     litColor *= fieldColor;
 
     // Fog
-    float depth = dot(eye - p, -input.viewDir);
+    // Along the ray rather than along the view axis, so fog matches where views meet, e.g. on cube map faces.
+    float depth = length(p - eye);
     float fog = FogDistance <= 0 ? 0 : pow(saturate(depth / FogDistance), FogBias);
 
     litColor.rgb = lerp(litColor.rgb * fieldColor.rgb, FogColor.rgb, fog * FogColor.a);
@@ -494,7 +563,15 @@ PSOutput psMain(vsOutput input)
     // result.color = DEBUG_RESULT * float4(0, 0, 1, 1);
 
     float viewZ = mul(float4(p, 1), WorldToCamera).z;
-    result.depth = ComputeDepthFromViewZ(viewZ);
+    // A ray that only came close to the surface is faded by DistToColor and has no surface to put into the depth buffer.
+    result.depth = a >= 0.999 ? ComputeDepthFromViewZ(viewZ) : 1;
     result.Normal = float4(normal, 1.0);
+
+    // The field is evaluated in world space, so a static field moves only with the camera. Changes of the field
+    // itself are not known. Faded near misses have no surface and report no motion.
+    float4 clipPosition = mul(float4(p, 1), WorldToClipSpace);
+    float4 previousClipPosition = a >= 0.999 ? mul(float4(p, 1), PrevWorldToClipSpace) : 0;
+    result.Velocity = EncodeVelocity(clipPosition, previousClipPosition, CameraToClipSpace, PrevCameraToClipSpace);
+    GetMaterialTargets(fieldColor.rgb, a >= 0.999 ? 1 : 0, result.BaseColor, result.Material);
     return result;
 }

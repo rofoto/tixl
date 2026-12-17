@@ -11,6 +11,7 @@ using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.Gui.Windows.Layouts;
 using T3.Editor.Gui.Windows.Output;
+using T3.Editor.SystemUi;
 using T3.Editor.UiModel;
 using T3.Editor.UiModel.ProjectHandling;
 
@@ -19,6 +20,21 @@ namespace T3.Editor.Gui.Windows.RenderExport;
 internal static class RenderProcess
 {
     public static OutputWindow? OutputWindow;
+
+    /// <summary>
+    /// The size the pinned output window renders at. Previews and thumbnails render at it too, so the render targets
+    /// upstream of a shown op aren't resized back and forth between the output's size and a smaller preview's.
+    /// </summary>
+    public static Int2 ActiveOutputResolution
+    {
+        get
+        {
+            var resolution = OutputWindow?.RequestedResolution ?? default;
+            return resolution.Width > 0 && resolution.Height > 0 ? resolution : _fallbackPreviewResolution;
+        }
+    }
+
+    private static readonly Int2 _fallbackPreviewResolution = new(1280 / 2, 720 / 2);
     public static Type? MainOutputType { get; private set; }
     public static Texture2D? MainOutputTexture;
 
@@ -51,6 +67,11 @@ internal static class RenderProcess
     public static bool IsContinuousActive
         => _activeExportSession is { Settings.TimeRange: RenderSettings.TimeRanges.Continuous };
 
+    /// <summary>True while an export advances playback one file frame at a time, unlike realtime continuous capture,
+    /// which samples the live output against the wall clock.</summary>
+    public static bool IsSteppingPlayback
+        => IsExporting && _activeExportSession != null && !IsRealtimeContinuous(_activeExportSession.Settings);
+
     /// <summary>Frames written so far by the active export (for the continuous-capture activity readout).</summary>
     public static int CapturedFrameCount => _activeExportSession?.FrameIndex ?? 0;
 
@@ -72,9 +93,19 @@ internal static class RenderProcess
         if (!Directory.Exists(folder))
             Directory.CreateDirectory(folder);
 
-        var filename = Path.Join(folder, $"{DateTime.Now:yyyy_MM_dd-HH_mm_ss_fff}.png");
-        ScreenshotWriter.StartSavingToFile(RenderProcess.MainOutputTexture, filename, ScreenshotWriter.FileFormats.Png);
-        Log.Debug("Screenshot saved in: " + folder);
+        var filename = Path.GetFullPath(Path.Join(folder, $"{DateTime.Now:yyyy_MM_dd-HH_mm_ss_fff}.png"));
+        ScreenshotWriter.StartSavingToFile(RenderProcess.MainOutputTexture, filename, ScreenshotWriter.FileFormats.Png, OnScreenshotSaved);
+    }
+
+    /** The path goes to the clipboard so the screenshot can be pasted straight into a chat or an issue. */
+    private static void OnScreenshotSaved(string? filepath)
+    {
+        if (string.IsNullOrEmpty(filepath) || !File.Exists(filepath))
+            return;
+
+        EditorUi.Instance.SetClipboardText(filepath);
+        Log.Info($"Screenshot saved, path copied to clipboard: {filepath}");
+        ActionToast.Show("{Screenshot saved}   its path was copied to the clipboard");
     }
 
     public static bool TryStartVideoExport()
@@ -93,13 +124,20 @@ internal static class RenderProcess
             settings.ResolutionFactor = 1f; // realtime grabs the live texture as-is — capture at native size
         }
 
+        return TryStartVideoExport(settings, GetTargetFilePath(settings.RenderMode));
+    }
+
+    /// <summary>Starts an export with its own settings and target, leaving the composition's saved render settings alone.</summary>
+    public static bool TryStartVideoExport(RenderSettings settings, string targetFilePath)
+    {
+        if (MainOutputTexture == null || MainOutputTexture.IsDisposed)
+            return false;
+
         if (State != States.ReadyForExport)
         {
             Log.Warning("Export not available");
             return false;
         }
-
-        var targetFilePath = GetTargetFilePath(settings.RenderMode);
 
         var directory = string.Empty;
         try
@@ -114,6 +152,7 @@ internal static class RenderProcess
         if (!RenderPaths.ValidateOrCreateTargetFolder(targetFilePath))
             return false;
 
+        RenderTiming.ApplyTimeRange(settings);
         TryGetRenderResolution(settings, out var requestedResolution);
 
         var newSession = new ExportSession
@@ -258,10 +297,12 @@ internal static class RenderProcess
     /// </summary>
     public static void Update()
     {
+        SelectLoopRangeWhenTimelineLoopTurnsOn();
+
         if (OutputWindow.TryGetPrimaryOutputWindow(out OutputWindow))
         {
             MainOutputTexture = OutputWindow.GetCurrentTexture();
-            MainOutputType = OutputWindow.ShownInstance?.Outputs.FirstOrDefault()?.ValueType;
+            MainOutputType = OutputWindow.ShownOutputType;
         }
         else if (LayoutHandling.FocusMode && ProjectView.Focused?.GraphImageBackground is { IsActive: true } background)
         {
@@ -309,6 +350,10 @@ internal static class RenderProcess
         ExportOutputTexture(MainOutputTexture, _activeExportSession);
     }
 
+    private static bool IsRealtimeContinuous(RenderSettings settings)
+        => settings.TimeRange == RenderSettings.TimeRanges.Continuous
+           && settings.ContinuousClock == RenderSettings.ContinuousCaptureClock.Realtime;
+
     private static void ExportOutputTexture(Texture2D mainOutputTexture, ExportSession session)
     {
         var settings = session.Settings;
@@ -338,10 +383,7 @@ internal static class RenderProcess
                 return;
         }
 
-        var isRealtimeContinuous = settings.TimeRange == RenderSettings.TimeRanges.Continuous
-                                   && settings.ContinuousClock == RenderSettings.ContinuousCaptureClock.Realtime;
-
-        if (isRealtimeContinuous)
+        if (IsRealtimeContinuous(settings))
         {
             // Grab the live output without taking over playback, paced to the target FPS.
             savingSuccessful = WriteRealtimeContinuousFrames(session, mainOutputTexture);
@@ -395,7 +437,7 @@ internal static class RenderProcess
 
         var duration = Playback.RunTimeInSecs - session.ExportStartedTime;
         var successful = savingSuccessful ? "successfully" : "unsuccessfully";
-        LastHelpString = $"Render {GetTargetFilePath(settings.RenderMode)} finished {successful} in {StringUtils.HumanReadableDurationFromSeconds(duration)}";
+        LastHelpString = $"Render {session.TargetFilePath} finished {successful} in {StringUtils.HumanReadableDurationFromSeconds(duration)}";
         Log.Debug(LastHelpString);
 
         if (savingSuccessful)
@@ -494,6 +536,22 @@ internal static class RenderProcess
         var audioFrame = new byte[audioFrameFloat.Length * sizeof(float)];
         Buffer.BlockCopy(audioFrameFloat, 0, audioFrame, 0, audioFrame.Length);
         return audioFrame;
+    }
+
+    /** Runs every frame, not only while the render window is open, so the toolbar and shortcut also pick up the loop. */
+    private static void SelectLoopRangeWhenTimelineLoopTurnsOn()
+    {
+        var isLoopUsable = RenderTiming.IsTimelineLoopUsable();
+        var turnedOn = isLoopUsable && !_wasTimelineLoopUsable;
+        _wasTimelineLoopUsable = isLoopUsable;
+        if (!turnedOn || IsExporting)
+            return;
+
+        var settings = RenderSettings.Current;
+        if (ReferenceEquals(settings, RenderSettings.Defaults) || settings.TimeRange == RenderSettings.TimeRanges.Continuous)
+            return;
+
+        settings.TimeRange = RenderSettings.TimeRanges.Loop;
     }
 
     private static void HandleRenderShortCuts()
@@ -723,6 +781,7 @@ internal static class RenderProcess
     }
 
     private static ExportSession? _activeExportSession;
+    private static bool _wasTimelineLoopUsable;
 
     // The output texture needs one frame to settle on each new playback time, so the first rendered frame is a
     // warmup that isn't written. The frame-count math accounts for it.

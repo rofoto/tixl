@@ -1,7 +1,8 @@
 {
   "FormatVersion": 3,
   "Id": "b238b288-6e9b-4b91-bac9-3d7566416028"/*_SketchImpl*/,
-  "Description": "Internal implementation for sketching.",
+  "Description": "Internal helper. Implements drawing and storing the strokes of [Sketch].",
+  "SymbolTags": "16",
   "InputUis": [
     {
       "InputId": "0fa40e27-c7ca-4bb9-88c6-ced917dfec12"/*OverridePageIndex*/,
@@ -58,6 +59,13 @@
       }
     },
     {
+      "InputId": "cb47de73-c22e-48b8-802a-90cdc4455a87"/*ShowOnionSkin*/,
+      "Position": {
+        "X": -200.0,
+        "Y": 390.0
+      }
+    },
+    {
       "InputId": "d156bd8f-f2a7-47f2-bf14-99be4aad32d7"/*EnableKeyframeSync*/,
       "Position": {
         "X": -200.0,
@@ -100,6 +108,27 @@
       "Position": {
         "X": 0.0,
         "Y": 500.0
+      }
+    },
+    {
+      "OutputId": "0b62c9b3-f033-449e-b695-c3e58d90d734"/*OverriddenPageIndex*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 600.0
+      }
+    },
+    {
+      "OutputId": "6c3e9d41-2b7a-4f0e-9a51-8d2f4c7b1e63"/*OverlayPoints*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 700.0
+      }
+    },
+    {
+      "OutputId": "a41f7c2e-5d83-4b96-8e0a-3c9b6d2f7e15"/*FillTriangles*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 800.0
       }
     }
   ]

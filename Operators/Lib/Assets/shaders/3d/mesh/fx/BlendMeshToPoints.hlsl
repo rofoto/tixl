@@ -24,7 +24,7 @@ RWStructuredBuffer<PbrVertex> ResultVertices : register(u0);
     Vertices.GetDimensions(countA, stride);
     Points.GetDimensions(countB, stride);
 
-    if (i.x > resultCount)
+    if (i.x >= resultCount)
         return;
 
     uint vIndex = i.x;
@@ -99,5 +99,5 @@ RWStructuredBuffer<PbrVertex> ResultVertices : register(u0);
     
     ResultVertices[i.x].TexCoord = v.TexCoord;
     ResultVertices[i.x].Selected = v.Selected;
-    ResultVertices[i.x].ColorRGB = v.ColorRGB;
+    ResultVertices[i.x].ColorRGB = lerp(v.ColorRGB, p.Color.rgb, f);
 }

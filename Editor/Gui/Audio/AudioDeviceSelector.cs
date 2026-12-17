@@ -1,16 +1,15 @@
 #nullable enable
 using System.Text;
 using ImGuiNET;
-using ManagedBass;
-using ManagedBass.Wasapi;
 using T3.Core.Audio;
 using T3.Core.IO;
 using T3.Editor.Gui.Styling;
+using T3.Core.Audio.Input;
 
 namespace T3.Editor.Gui.Audio;
 
 /// <summary>
-/// Shared WASAPI input-device picker used by the project settings and the global settings window.
+/// Shared input-device picker used by the project settings and the global settings window.
 /// A project stores an empty device name to mean "use this machine's default input"; the actual
 /// machine-local device lives in <see cref="CoreSettings"/> so shared projects stay portable.
 /// </summary>
@@ -46,9 +45,6 @@ internal static class AudioDeviceSelector
 
         PopComboStyle();
 
-        if (changed)
-            AudioEngine.OnAudioDeviceChanged();
-
         return changed;
     }
 
@@ -77,7 +73,6 @@ internal static class AudioDeviceSelector
         {
             CoreSettings.Config.LocalAudioInputDeviceName = current;
             CoreSettings.Save();
-            AudioEngine.OnAudioDeviceChanged();
         }
 
         return changed;
@@ -102,20 +97,19 @@ internal static class AudioDeviceSelector
     {
         var changed = false;
         var deviceIndex = 0;
-        foreach (var d in WasapiAudioInput.InputDevices)
+        foreach (var d in AudioInput.InputDevices)
         {
             // Seed the ID from the index: devices can share a display name, which ImGui flags as conflicting IDs.
             ImGui.PushID(deviceIndex++);
-            var isSelected = d.DeviceInfo.Name == selectedName;
-            if (ImGui.Selectable(d.DeviceInfo.Name, isSelected, ImGuiSelectableFlags.NoAutoClosePopups))
+            var isSelected = d.Name == selectedName;
+            if (ImGui.Selectable(d.Name, isSelected, ImGuiSelectableFlags.NoAutoClosePopups))
             {
-                Bass.Configure(Configuration.UpdateThreads, false);
-                selectedName = d.DeviceInfo.Name;
+                selectedName = d.Name;
                 changed = true;
             }
 
             if (ImGui.IsItemHovered())
-                DrawDeviceTooltip(d.DeviceInfo);
+                DrawDeviceTooltip(d);
 
             ImGui.PopID();
         }
@@ -123,16 +117,16 @@ internal static class AudioDeviceSelector
         return changed;
     }
 
-    private static void DrawDeviceTooltip(WasapiDeviceInfo di)
+    private static void DrawDeviceTooltip(AudioInputDevice device)
     {
         ImGui.BeginTooltip();
         ImGui.PushFont(Fonts.FontSmall);
         var sb = new StringBuilder();
-        foreach (var f in typeof(WasapiDeviceInfo).GetProperties())
+        foreach (var f in typeof(AudioInputDevice).GetProperties())
         {
             sb.Append(f.Name);
             sb.Append(": ");
-            sb.Append(f.GetValue(di));
+            sb.Append(f.GetValue(device));
             sb.Append('\n');
         }
 

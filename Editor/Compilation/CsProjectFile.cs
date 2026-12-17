@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Build.Construction;
 using T3.Core.Compilation;
 using T3.Core.Settings;
+using T3.Editor.Gui.UiHelpers;
 using Encoding = System.Text.Encoding;
 
 // ReSharper disable SuggestBaseTypeForParameterInConstructor
@@ -15,7 +16,7 @@ namespace T3.Editor.Compilation;
 /// A class that assists in the creation, modification, and compilation of a csproj file.
 /// Each editable project is currently represented by a csproj file, which is compiled and loaded at runtime.
 /// There are several unusual properties in the csproj file that are used to accommodate T3's feature set - see <see cref="ProjectXml"/>
-/// for more details. This can be considered a higher-level utility class that handles versioning, provides simple compilation methods, and provides
+/// for more details. This can be considered a higher-level utility class that provides simple compilation methods, and provides
 /// straightforward access to properties within the csproj file.
 /// </summary>
 internal sealed class CsProjectFile
@@ -46,10 +47,60 @@ internal sealed class CsProjectFile
     public string VersionString => _projectRootElement.GetOrAddProperty(PropertyType.VersionPrefix, "1.0.0");
 
     /// <summary>
-    /// The version of the project, as defined in the csproj file.
+    /// The id the project is published under as an extension: <c>&lt;owner&gt;.&lt;Name&gt;</c> from TixlExtensionId, so it
+    /// can differ from the root namespace users see in the symbol library. Falls back to the root namespace.
     /// </summary>
-    public Version Version => new(VersionString);
-    
+    /** Writes the version the project is released as (VersionPrefix) and saves the project file. */
+    public void SetVersion(string version)
+    {
+        _projectRootElement.SetOrAddProperty(PropertyType.VersionPrefix, version);
+        UpdateLastModifiedDate();
+    }
+
+    public string ExtensionId => _projectRootElement.GetPropertyOrNull(PropertyType.TixlExtensionId) ?? RootNamespace;
+
+    /** A package property such as Title or PackageLicenseExpression, or null if the project doesn't set it. */
+    public string? GetPackageProperty(PropertyType propertyType) => _projectRootElement.GetPropertyOrNull(propertyType);
+
+    /** The Title property, cached because the Hub draws it every frame. Null if the project doesn't set one. */
+    public string? Title
+    {
+        get
+        {
+            if (!_isTitleRead)
+            {
+                _title = GetPackageProperty(PropertyType.Title);
+                _isTitleRead = true;
+            }
+
+            return _title;
+        }
+    }
+
+    /** Sets a package property such as Title, or removes it when the value is empty, and saves the project file. */
+    public void SetPackageProperty(PropertyType propertyType, string? value)
+    {
+        if (propertyType == PropertyType.Title)
+            _isTitleRead = false;
+
+        if (string.IsNullOrWhiteSpace(value))
+            _projectRootElement.RemoveProperty(propertyType);
+        else
+            _projectRootElement.SetOrAddProperty(propertyType, value.Trim());
+
+        UpdateLastModifiedDate();
+    }
+
+    /** The packages this project declares it depends on, read from the project file. */
+    public List<PackageDependency> GetDependencies() => _projectRootElement.GetOperatorPackages();
+
+    /** Replaces the declared dependencies and saves the project file. They take effect without a recompile. */
+    public void SetDependencies(IReadOnlyList<PackageDependency> dependencies)
+    {
+        _projectRootElement.SetOperatorPackages(dependencies);
+        UpdateLastModifiedDate();
+    }
+
     public Guid PackageId
     {
         get
@@ -67,16 +118,27 @@ internal sealed class CsProjectFile
     private string TargetFramework => _projectRootElement.GetOrAddProperty(PropertyType.TargetFramework, ProjectXml.TargetFramework);
     
     /// <summary>
-    /// Prevent loading a project
+    /// Earlier versions could archive a project so it wasn't loaded. That feature is gone; this removes the flag
+    /// from a project that is still archived, so it loads like any other. Saves the file and returns true if the
+    /// flag was set. A flag set to false is left alone to avoid rewriting every project file.
     /// </summary>
-    public bool IsArchived 
+    public bool TryRemoveArchivedFlag()
     {
-        get => _projectRootElement.GetOrAddProperty(PropertyType.IsArchived, "false") == "true";
-        set 
+        var propertyName = PropertyType.IsArchived.GetItemName();
+        foreach (var property in _projectRootElement.Properties)
         {
-            _projectRootElement.SetOrAddProperty(PropertyType.IsArchived, value ? "true" : "false");
+            if (property.Name != propertyName)
+                continue;
+
+            if (!string.Equals(property.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            property.Parent.RemoveChild(property);
             UpdateLastModifiedDate(); // This saves the file
+            return true;
         }
+
+        return false;
     }
     
     /// <summary>
@@ -148,6 +210,107 @@ internal sealed class CsProjectFile
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Format V3 -> V4: points the global using aliases at the graphics facade. A SharpDX alias is
+    /// mapped by <paramref name="mapSharpDxTypeName"/> and renamed after its new type; one that
+    /// collides with an alias the project already has is dropped. Facade aliases that new projects
+    /// get are added when missing. Returns whether anything changed; saved by the format stamping.
+    /// </summary>
+    public bool MigrateUsingsToGraphicsFacade(Func<string, string?> mapSharpDxTypeName)
+    {
+        var changed = false;
+        var existingIncludes = new HashSet<string>();
+        var usingItems = new List<ProjectItemElement>();
+        foreach (var item in _projectRootElement.Items)
+        {
+            if (item.ItemType != ProjectXml.UsingItemName)
+                continue;
+
+            usingItems.Add(item);
+            existingIncludes.Add(item.Include);
+        }
+
+        foreach (var item in usingItems)
+        {
+            if (!item.Include.StartsWith("SharpDX", StringComparison.Ordinal))
+                continue;
+
+            var mapped = mapSharpDxTypeName(item.Include);
+            if (mapped == null)
+            {
+                Log.Warning($"{Name}: keeping the global using for {item.Include}, which has no counterpart on the graphics facade.");
+                continue;
+            }
+
+            if (existingIncludes.Contains(mapped))
+            {
+                item.Parent.RemoveChild(item);
+                changed = true;
+                continue;
+            }
+
+            existingIncludes.Remove(item.Include);
+            existingIncludes.Add(mapped);
+            item.Include = mapped;
+
+            // The alias follows the type name, as in every alias the editor writes
+            foreach (var metadata in item.Metadata)
+            {
+                if (metadata.Name == "Alias")
+                    metadata.Value = mapped[(mapped.LastIndexOf('.') + 1)..];
+            }
+
+            changed = true;
+        }
+
+        changed |= _projectRootElement.AddMissingGraphicsFacadeUsings(existingIncludes);
+        return changed;
+    }
+
+    /// <summary>
+    /// Format V3 -> V4: references the facade assemblies and drops the SharpDX ones, unless a source
+    /// still needs them. Returns whether anything changed; saved by the format stamping.
+    /// </summary>
+    public bool MigrateReferencesToGraphicsFacade(bool keepSharpDxReferences)
+    {
+        var changed = _projectRootElement.AddMissingDefaultReferences();
+        if (keepSharpDxReferences)
+            return changed;
+
+        var referenceItemName = ItemType.EditorReference.GetItemName();
+        var sharpDxReferences = new List<ProjectItemElement>();
+        foreach (var item in _projectRootElement.Items)
+        {
+            if (item.ItemType == referenceItemName && item.Include.Contains("SharpDX", StringComparison.Ordinal))
+                sharpDxReferences.Add(item);
+        }
+
+        foreach (var item in sharpDxReferences)
+        {
+            item.Parent.RemoveChild(item);
+            changed = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>True when the project references an editor assembly whose file name starts with the given prefix.</summary>
+    public bool ReferencesEditorAssembly(string fileNamePrefix)
+    {
+        var referenceItemName = ItemType.EditorReference.GetItemName();
+        foreach (var item in _projectRootElement.Items)
+        {
+            if (item.ItemType != referenceItemName || !item.Include.Contains(ProjectSetup.EnvironmentVariableName))
+                continue;
+
+            var fileName = Path.GetFileName(item.Include.Replace('\\', '/'));
+            if (fileName.StartsWith(fileNamePrefix, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     private void RemoveProperty(string propertyName)
@@ -344,20 +507,18 @@ internal sealed class CsProjectFile
                 NeedsRecompile = true;
             }
 
-            // Archived projects are listed but never compiled or loaded, so checking their build output
-            // would only produce a misleading "needs to be compiled" warning on every start.
-            if (!NeedsRecompile && !file.IsArchived)
+            if (!NeedsRecompile)
             {
                 var versionInfoDirectory = file.GetBuildTargetDirectory();
-                if (!AssemblyInformation.TryLoadReleaseInfo(versionInfoDirectory, out var releaseInfo))
+                if (!AssemblyInformation.TryLoadReleaseInfo(versionInfoDirectory, out _))
                 {
                     NeedsRecompile = true;
                     Warnings.Add($"{file.Name} needs to be compiled because the version info file does not exist.");
                 }
-                else if (releaseInfo.Version != file.Version)
+                else if (!SourceManifest.IsBuildCurrent(file, versionInfoDirectory, out var reason))
                 {
                     NeedsRecompile = true;
-                    Warnings.Add($"{file.Name} needs to be compiled because the existing build is a different version from our project file: ({releaseInfo.Version}) vs ({file.Version}).");
+                    Warnings.Add($"{file.Name} needs to be compiled because {reason}.");
                 }
             }
         }
@@ -432,34 +593,15 @@ internal sealed class CsProjectFile
     /// <returns>True if successful</returns>
     public bool TryRecompile(bool nugetRestore, [NotNullWhen(false)] out string? output)
     {
+        using var activity = MainThreadActivity.Begin(nugetRestore ? "compile-restore" : "compile", $"Compiling {Name}...");
+        var sources = SourceManifest.Capture(this);
         if (!Compiler.TryCompile(this, EditorBuildMode, nugetRestore, out output))
         {
             return false;
         }
 
+        sources.SaveForBuild(GetBuildTargetDirectory(EditorBuildMode));
         return true;
-    }
-
-    public void UpdateVersionForIOChange(int modifyAmount)
-    {
-        ModifyBuildVersion(0, Math.Clamp(modifyAmount, -1, 1), 0);
-    }
-
-    private void ModifyBuildVersion(int majorModify, int minorModify, int buildModify)
-    {
-        _projectRootElement.SetOrAddProperty(PropertyType.EditorVersion, Program.Version.ToBasicVersionString());
-        var version = Version;
-        var newVersion = new Version(version.Major + majorModify, version.Minor + minorModify, version.Build + buildModify);
-        _projectRootElement.SetOrAddProperty(PropertyType.VersionPrefix, newVersion.ToBasicVersionString());
-        try
-        {
-            _projectRootElement.Save();
-            _fileInfo.Refresh();
-        }
-        catch (Exception e)
-        {
-            Log.Error($"{Name}: Failed to save project file {_projectRootElement.FullPath} after modifying version: {e}");
-        }
     }
 
     /// <summary>
@@ -564,6 +706,7 @@ internal sealed class CsProjectFile
 
         projRoot.FullPath = Path.Combine(destinationDirectory, $"{projectName}.csproj");
         projRoot.Save(Encoding.UTF8);
+        ProjectXml.WriteRiderNamespaceSettings(projRoot.FullPath);
         return new CsProjectFile(projRoot);
     }
 
@@ -574,12 +717,6 @@ internal sealed class CsProjectFile
     private readonly string _debugRootDirectory;
     private readonly ProjectRootElement _projectRootElement;
     private readonly FileInfo _fileInfo;
-
-    public void IncrementBuildNumber(int amount)
-    {
-        if (amount == 0)
-            return;
-
-        ModifyBuildVersion(0, 0, amount);
-    }
+    private string? _title;
+    private bool _isTitleRead;
 }

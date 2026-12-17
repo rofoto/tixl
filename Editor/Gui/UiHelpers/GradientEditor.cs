@@ -14,9 +14,29 @@ namespace T3.Editor.Gui.UiHelpers;
 public static class GradientEditor
 {
     /// <summary>
+    /// Opens the gradient's context menu, as a right-click on it would. Must be called in the same ImGui ID
+    /// scope as <see cref="Draw"/>.
+    /// </summary>
+    public static void OpenContextMenu()
+    {
+        ImGui.OpenPopup(ContextMenuId);
+    }
+
+    /// <summary>
+    /// Opens the gradient in the larger <see cref="GradientEditorPopup"/> during the next <see cref="Draw"/>.
+    /// </summary>
+    public static void OpenPopup()
+    {
+        _isPopupRequested = true;
+    }
+
+    /// <summary>
     /// Draw a gradient control that returns true, if gradient has been modified
     /// </summary>
-    public static InputEditStateFlags Draw(ref Gradient gradientRef, ImDrawListPtr drawList, ImRect areaOnScreen, bool cloneIfModified = false)
+    /// <param name="allowPopup">Offers to open the gradient in a larger <see cref="GradientEditorPopup"/>.</param>
+    /// <param name="alwaysShowCurves">Draws the channel curves at all times instead of only while hovered or edited.</param>
+    public static InputEditStateFlags Draw(ref Gradient gradientRef, ImDrawListPtr drawList, ImRect areaOnScreen, bool cloneIfModified = false,
+                                           bool allowPopup = true, bool alwaysShowCurves = false)
     {
         var anyStepBeingDragged = false;
         Gradient.Step draggedStep = null;
@@ -32,8 +52,11 @@ public static class GradientEditor
 
         gradientForEditing.SortHandles();
 
+        var scopeId = ImGui.GetID(EditScopeLabel);
+        var hasAppliedPendingEdit = TryApplyPendingEdit(scopeId, gradientForEditing);
+
         DrawGradient(gradientForEditing, drawList, areaOnScreen);
-        
+
         if (!(areaOnScreen.GetHeight() >= RequiredHeightForHandles))
             return InputEditStateFlags.Nothing;
 
@@ -85,6 +108,9 @@ public static class GradientEditor
             gradientForEditing.Steps.Remove(removedStep);
             editResult = InputEditStateFlags.ModifiedAndFinished;
         }
+
+        if (hasAppliedPendingEdit)
+            editResult |= InputEditStateFlags.ModifiedAndFinished;
             
         if (cloneIfModified && hoveredStep != null)
         {
@@ -102,13 +128,13 @@ public static class GradientEditor
 
         if (ImGui.InvisibleButton("insertRange", areaOnScreen.Max - insertRangeMin) && canInsertNewStep)
         {
-            gradientForEditing.Steps.Add(new Gradient.Step()
-                                             {
-                                                 NormalizedPosition = normalizedPosition,
-                                                 Id = Guid.NewGuid(),
-                                                 Color = gradientForEditing.Sample(normalizedPosition)
-                                             });
-            editResult = InputEditStateFlags.ModifiedAndFinished;
+            var insertPosition = normalizedPosition;
+            editResult = RequestEdit(scopeId, gradient => gradient.Steps.Add(new Gradient.Step
+                                                                                 {
+                                                                                     NormalizedPosition = insertPosition,
+                                                                                     Id = Guid.NewGuid(),
+                                                                                     Color = gradient.Sample(insertPosition)
+                                                                                 }));
         }
 
         if (canInsertNewStep && ImGui.IsItemHovered() && !ImGui.IsItemActive())
@@ -120,59 +146,32 @@ public static class GradientEditor
         }
 
         // Draw CurveOverlays
-        if (ImGui.IsItemHovered() || editResult != InputEditStateFlags.Nothing)
+        if (alwaysShowCurves || ImGui.IsItemHovered() || editResult != InputEditStateFlags.Nothing)
         {
             DrawCurveLines(gradientRef, drawList, areaOnScreen);
         }
 
         CustomComponents.ContextMenuForItem(() =>
                                             {
-                                                if (CustomComponents.DrawMenuItem(_reverseId, "Reverse", reserveIconColumn: false))
+                                                if (allowPopup && CustomComponents.DrawMenuItem(_editInPopupId, Icon.None, "Edit Gradient...",
+                                                                                                reserveCheckmarkColumn: false, reserveIconColumn: false))
                                                 {
-                                                    foreach (var s in gradientForEditing.Steps)
-                                                    {
-                                                        s.NormalizedPosition = 1f - s.NormalizedPosition;
-                                                    }
-
-                                                    gradientForEditing.SortHandles();
-                                                    editResult = InputEditStateFlags.ModifiedAndFinished;
+                                                    _isPopupRequested = true;
                                                 }
 
-                                                var isHold = gradientForEditing.Interpolation == Gradient.Interpolations.Hold;
-                                                var stepCount = gradientForEditing.Steps.Count;
-                                                var canDistribute = stepCount >= 2 || (stepCount == 1 && !isHold);
-                                                if (CustomComponents.DrawMenuItem(_distributeEvenlyId, "Distribute Evenly", isEnabled: canDistribute,
-                                                                                  reserveIconColumn: false))
+                                                if (CustomComponents.DrawMenuItem(_reverseId, Icon.None, "Reverse", reserveCheckmarkColumn: false, reserveIconColumn: false))
                                                 {
-                                                    var steps = gradientForEditing.Steps;
-                                                    if (isHold)
-                                                    {
-                                                        // Hold: split the gradient into equal-width color bands
-                                                        for (var index = 0; index < steps.Count; index++)
-                                                        {
-                                                            steps[index].NormalizedPosition = (float)index / steps.Count;
-                                                        }
-                                                    }
-                                                    else if (steps.Count == 1)
-                                                    {
-                                                        // Single stop with smooth interpolation -> center
-                                                        steps[0].NormalizedPosition = 0.5f;
-                                                    }
-                                                    else
-                                                    {
-                                                        // Smooth: anchor first/last to the corners, spread the rest evenly
-                                                        var divisor = steps.Count - 1;
-                                                        for (var index = 0; index < steps.Count; index++)
-                                                        {
-                                                            steps[index].NormalizedPosition = (float)index / divisor;
-                                                        }
-                                                    }
-
-                                                    gradientForEditing.SortHandles();
-                                                    editResult = InputEditStateFlags.ModifiedAndFinished;
+                                                    editResult = RequestEdit(scopeId, Reverse);
                                                 }
 
-                                                if (CustomComponents.DrawSubMenu(_gradientPresetsId, "Gradient Presets"))
+                                                if (CustomComponents.DrawMenuItem(_distributeEvenlyId, Icon.None, "Distribute Evenly",
+                                                                                  isEnabled: CanDistributeEvenly(gradientForEditing),
+                                                                                  reserveCheckmarkColumn: false, reserveIconColumn: false))
+                                                {
+                                                    editResult = RequestEdit(scopeId, DistributeEvenly);
+                                                }
+
+                                                if (CustomComponents.DrawSubMenu(_gradientPresetsId, "Gradient Presets", reserveCheckmarkColumn: false))
                                                 {
                                                     var foregroundDrawList = ImGui.GetForegroundDrawList();
 
@@ -181,12 +180,14 @@ public static class GradientEditor
                                                         ImGui.PushID(index);
                                                         var preset = GradientPresets.Presets[index];
 
-                                                        if (ImGui.InvisibleButton("" + index, new Vector2(100, ImGui.GetFrameHeight())))
+                                                        if (ImGui.InvisibleButton("" + index, new Vector2(100 * T3Ui.UiScaleFactor, ImGui.GetFrameHeight())))
                                                         {
                                                             var clone = preset.TypedClone();
-                                                            gradientForEditing.Steps = clone.Steps;
-                                                            gradientForEditing.Interpolation = clone.Interpolation;
-                                                            editResult = InputEditStateFlags.ModifiedAndFinished;
+                                                            editResult = RequestEdit(scopeId, gradient =>
+                                                                                              {
+                                                                                                  gradient.Steps = clone.Steps;
+                                                                                                  gradient.Interpolation = clone.Interpolation;
+                                                                                              });
                                                         }
 
                                                         var rect = new ImRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
@@ -214,7 +215,7 @@ public static class GradientEditor
                                                     ImGui.EndMenu();
                                                 }
 
-                                                if (CustomComponents.DrawSubMenu(_interpolationId, "Interpolation"))
+                                                if (CustomComponents.DrawSubMenu(_interpolationId, "Interpolation", reserveCheckmarkColumn: false))
                                                 {
                                                     foreach (Gradient.Interpolations value in Enum.GetValues(typeof(Gradient.Interpolations)))
                                                     {
@@ -222,14 +223,14 @@ public static class GradientEditor
                                                         if (CustomComponents.DrawMenuItem(_interpolationId + 1 + (int)value, value.ToString(), null, isSelected,
                                                                                           reserveIconColumn: false))
                                                         {
-                                                            gradientForEditing.Interpolation = value;
-                                                            editResult = InputEditStateFlags.ModifiedAndFinished;
+                                                            var picked = value;
+                                                            editResult = RequestEdit(scopeId, gradient => gradient.Interpolation = picked);
                                                         }
                                                     }
 
                                                     ImGui.EndMenu();
                                                 }
-                                            }, "Gradient", "gradientContextMenu");
+                                            }, null, ContextMenuId);
 
         if ((editResult & InputEditStateFlags.Modified) != 0 && cloneIfModified)
         {
@@ -237,7 +238,19 @@ public static class GradientEditor
             _hoveredGradientRef = null;
             _hoveredGradientForEditing = null;
         }
-        
+
+        if (allowPopup)
+        {
+            // The menu's own ID scope differs from ours, so the popup is opened here rather than from the menu item.
+            if (_isPopupRequested)
+            {
+                _isPopupRequested = false;
+                GradientEditorPopup.Open(areaOnScreen);
+            }
+
+            editResult |= GradientEditorPopup.Draw(ref gradientRef, cloneIfModified, scopeId);
+        }
+
         return editResult;
 
         InputEditStateFlags DrawHandle(Gradient.Step step)
@@ -285,7 +298,7 @@ public static class GradientEditor
                     step.NormalizedPosition = ((ImGui.GetMousePos().X - areaOnScreen.Min.X) / areaOnScreen.GetWidth()).Clamp(0, 1);
                 }
 
-                isDraggedOutside = ImGui.GetMousePos().Y > areaOnScreen.Max.Y + RemoveThreshold;
+                isDraggedOutside = ImGui.GetMousePos().Y > areaOnScreen.Max.Y + RemoveThreshold * T3Ui.UiScaleFactor;
 
                 stepModified = InputEditStateFlags.Modified;
             }
@@ -293,13 +306,13 @@ public static class GradientEditor
             // Draw handle
             if (isDraggedOutside)
             {
-                handleArea.Min.Y += 25;
-                handleArea.Max.Y += 25;
+                handleArea.Min.Y += 25 * T3Ui.UiScaleFactor;
+                handleArea.Max.Y += 25 * T3Ui.UiScaleFactor;
             }
 
             if (ImGui.IsItemDeactivated())
             {
-                var mouseOutsideThresholdAfterDrag = ImGui.GetMousePos().Y > areaOnScreen.Max.Y + RemoveThreshold;
+                var mouseOutsideThresholdAfterDrag = ImGui.GetMousePos().Y > areaOnScreen.Max.Y + RemoveThreshold * T3Ui.UiScaleFactor;
                 if (mouseOutsideThresholdAfterDrag && gradientForEditing.Steps.Count > 1)
                     removedStep = step;
                     
@@ -352,16 +365,102 @@ public static class GradientEditor
         }
     }
 
+    /// <summary>
+    /// Schedules a one-shot edit for the editor drawn in <paramref name="scopeId"/> and reports the start of an edit.
+    /// The edit is applied on the next frame, because undo snapshots the value when an edit starts: changing it in the
+    /// same frame would record the changed gradient as the original, and undo would restore nothing.
+    /// </summary>
+    internal static InputEditStateFlags RequestEdit(uint scopeId, Action<Gradient> edit)
+    {
+        _pendingEdit = edit;
+        _pendingEditScopeId = scopeId;
+        _pendingEditFrame = ImGui.GetFrameCount();
+        return InputEditStateFlags.Started;
+    }
+
+    private static bool TryApplyPendingEdit(uint scopeId, Gradient gradientForEditing)
+    {
+        if (_pendingEdit == null)
+            return false;
+
+        var frame = ImGui.GetFrameCount();
+        if (frame - _pendingEditFrame > MaxPendingEditFrames)
+        {
+            // The editor that asked for it is no longer drawn
+            _pendingEdit = null;
+            return false;
+        }
+
+        if (scopeId != _pendingEditScopeId || frame == _pendingEditFrame)
+            return false;
+
+        var edit = _pendingEdit;
+        _pendingEdit = null;
+        edit(gradientForEditing);
+        gradientForEditing.SortHandles();
+        return true;
+    }
+
+    public static void Reverse(Gradient gradient)
+    {
+        foreach (var step in gradient.Steps)
+        {
+            step.NormalizedPosition = 1f - step.NormalizedPosition;
+        }
+
+        gradient.SortHandles();
+    }
+
+    /// <summary>
+    /// False when the steps already sit at their even positions, or for a single Hold step, which fills the
+    /// whole gradient anyway.
+    /// </summary>
+    public static bool CanDistributeEvenly(Gradient gradient)
+    {
+        var steps = gradient.Steps;
+        if (steps.Count == 0 || (steps.Count == 1 && gradient.Interpolation == Gradient.Interpolations.Hold))
+            return false;
+
+        for (var index = 0; index < steps.Count; index++)
+        {
+            var target = GetEvenPosition(index, steps.Count, gradient.Interpolation);
+            if (MathF.Abs(steps[index].NormalizedPosition - target) > DistributedTolerance)
+                return true;
+        }
+
+        return false;
+    }
+
+    public static void DistributeEvenly(Gradient gradient)
+    {
+        var steps = gradient.Steps;
+        for (var index = 0; index < steps.Count; index++)
+        {
+            steps[index].NormalizedPosition = GetEvenPosition(index, steps.Count, gradient.Interpolation);
+        }
+
+        gradient.SortHandles();
+    }
+
+    /** Hold splits the gradient into equal-width color bands; the other modes run from end to end, or center a single step. */
+    private static float GetEvenPosition(int index, int stepCount, Gradient.Interpolations interpolation)
+    {
+        if (interpolation == Gradient.Interpolations.Hold)
+            return (float)index / stepCount;
+
+        return stepCount == 1 ? 0.5f : (float)index / (stepCount - 1);
+    }
+
     private static void DrawCurveLines(Gradient gradientRef, ImDrawListPtr drawList, ImRect areaOnScreen)
     {
         var curveIndicationArea = areaOnScreen;
-        var count = 80;
+        const int count = CurveSampleCount;
         var fadeCurves = 0.7f;
-            
-        var pR = new Vector2[count];
-        var pG = new Vector2[count];
-        var pB = new Vector2[count];
-        var pA = new Vector2[count];
+
+        var pR = _curvePointsR;
+        var pG = _curvePointsG;
+        var pB = _curvePointsB;
+        var pA = _curvePointsA;
         for (var i = 0; i <count; i++)
         {
             var f = (float)i / (count - 1);
@@ -404,6 +503,12 @@ public static class GradientEditor
     /// - clone gradients before rendering (which results in new random ids for steps)
     /// - reused a previously cloned gradient one of it's steps is being hovered.
     /// </summary>
+    private const string EditScopeLabel = "##gradientEditScope";
+    private const int MaxPendingEditFrames = 2;
+    private static Action<Gradient> _pendingEdit;
+    private static uint _pendingEditScopeId;
+    private static int _pendingEditFrame;
+
     private static Gradient _hoveredGradientRef;
     private static Gradient _hoveredGradientForEditing;
 
@@ -504,11 +609,23 @@ public static class GradientEditor
         }
     }
 
+    private const int CurveSampleCount = 80;
+    private static readonly Vector2[] _curvePointsR = new Vector2[CurveSampleCount];
+    private static readonly Vector2[] _curvePointsG = new Vector2[CurveSampleCount];
+    private static readonly Vector2[] _curvePointsB = new Vector2[CurveSampleCount];
+    private static readonly Vector2[] _curvePointsA = new Vector2[CurveSampleCount];
+
+    /** Below what the step list's three decimals can show. */
+    private const float DistributedTolerance = 0.0005f;
     private const float RemoveThreshold = 15;
     private const float RequiredHeightForHandles = 20;
     private const int MinInsertHeight = 15;
     public static Vector2 StepHandleSize => new Vector2(9, 15) * T3Ui.UiScaleFactor;
 
+    private const string ContextMenuId = "gradientContextMenu";
+    private static bool _isPopupRequested;
+
+    private static readonly int _editInPopupId = nameof(_editInPopupId).GetHashCode();
     private static readonly int _reverseId = nameof(_reverseId).GetHashCode();
     private static readonly int _distributeEvenlyId = nameof(_distributeEvenlyId).GetHashCode();
     private static readonly int _gradientPresetsId = nameof(_gradientPresetsId).GetHashCode();

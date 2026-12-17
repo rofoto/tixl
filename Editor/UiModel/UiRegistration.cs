@@ -1,4 +1,5 @@
 
+using T3.Editor.Gui.Windows.OutputSetup;
 using T3.Core.DataTypes;
 using T3.Core.DataTypes.DataSet;
 using T3.Core.DataTypes.Vector;
@@ -10,6 +11,7 @@ using T3.Editor.Gui.InputUi.SimpleInputUis;
 using T3.Editor.Gui.InputUi.SingleControl;
 using T3.Editor.Gui.InputUi.VectorInputs;
 using T3.Editor.Gui.OutputUi;
+using T3.Editor.Gui.OutputUi.GeometryViews;
 using T3.Editor.UiModel.InputsAndTypes;
 using Int3 = T3.Core.DataTypes.Vector.Int3;
 using Point = T3.Core.DataTypes.Point;
@@ -40,35 +42,35 @@ internal static class UiRegistration
                                 typeof(Texture3D),
 
                                 // sharpDX types
-                                typeof(SharpDX.Direct3D11.BindFlags),
-                                typeof(SharpDX.Direct3D11.BlendOperation),
-                                typeof(SharpDX.Direct3D11.BlendOption),
-                                typeof(SharpDX.Direct3D11.BlendState),
-                                typeof(SharpDX.Direct3D11.Buffer),
-                                typeof(SharpDX.Direct3D11.ColorWriteMaskFlags),
-                                typeof(SharpDX.Direct3D11.Comparison),
-                                typeof(SharpDX.Direct3D11.CpuAccessFlags),
-                                typeof(SharpDX.Direct3D11.CullMode),
-                                typeof(SharpDX.Direct3D11.DepthStencilState),
-                                typeof(SharpDX.Direct3D11.DepthStencilView),
-                                typeof(SharpDX.Direct3D11.FillMode),
-                                typeof(SharpDX.Direct3D11.Filter),
-                                typeof(SharpDX.Direct3D11.InputLayout),
-                                typeof(SharpDX.Direct3D11.RasterizerState),
-                                typeof(SharpDX.Direct3D11.ResourceOptionFlags),
-                                typeof(SharpDX.Direct3D11.ResourceUsage),
-                                typeof(SharpDX.Direct3D11.SamplerState),
-                                typeof(SharpDX.Direct3D11.TextureAddressMode),
-                                typeof(SharpDX.Direct3D11.UnorderedAccessViewBufferFlags),
-                                typeof(SharpDX.DXGI.Format),
-                                typeof(SharpDX.Mathematics.Interop.RawViewportF),
-                                typeof(SharpDX.Mathematics.Interop.RawRectangle),
-                                typeof(SharpDX.Direct3D11.RenderTargetBlendDescription),
+                                typeof(T3.Graphics.Compat.BindFlags),
+                                typeof(T3.Graphics.Compat.BlendOperation),
+                                typeof(T3.Graphics.Compat.BlendOption),
+                                typeof(T3.Graphics.Compat.BlendState),
+                                typeof(T3.Graphics.Compat.Buffer),
+                                typeof(T3.Graphics.Compat.ColorWriteMaskFlags),
+                                typeof(T3.Graphics.Compat.Comparison),
+                                typeof(T3.Graphics.Compat.CpuAccessFlags),
+                                typeof(T3.Graphics.Compat.CullMode),
+                                typeof(T3.Graphics.Compat.DepthStencilState),
+                                typeof(T3.Graphics.Compat.DepthStencilView),
+                                typeof(T3.Graphics.Compat.FillMode),
+                                typeof(T3.Graphics.Compat.Filter),
+                                typeof(T3.Graphics.Compat.InputLayout),
+                                typeof(T3.Graphics.Compat.RasterizerState),
+                                typeof(T3.Graphics.Compat.ResourceOptionFlags),
+                                typeof(T3.Graphics.Compat.ResourceUsage),
+                                typeof(T3.Graphics.Compat.SamplerState),
+                                typeof(T3.Graphics.Compat.TextureAddressMode),
+                                typeof(T3.Graphics.Compat.UnorderedAccessViewBufferFlags),
+                                typeof(T3.Graphics.Format),
+                                typeof(T3.Graphics.Viewport),
+                                typeof(T3.Graphics.ScissorRect),
+                                typeof(T3.Graphics.Compat.RenderTargetBlendDescription),
                                 // sharpDX types
-                                typeof(SharpDX.Direct3D11.DepthStencilView),
-                                typeof(SharpDX.Direct3D11.RenderTargetView),
-                                typeof(SharpDX.Direct3D11.ShaderResourceView),
-                                typeof(SharpDX.Direct3D11.UnorderedAccessView)                                
+                                typeof(T3.Graphics.Compat.DepthStencilView),
+                                typeof(T3.Graphics.Compat.RenderTargetView),
+                                typeof(T3.Graphics.Compat.ShaderResourceView),
+                                typeof(T3.Graphics.Compat.UnorderedAccessView)                                
                                );
 
         RegisterTypesToProperty(UiProperties.Texture, 
@@ -87,11 +89,10 @@ internal static class UiRegistration
                                 typeof(BufferWithViews),
                                 typeof(GizmoVisibility),
                                 // sharpDX types
-                                typeof(SharpDX.Direct3D.PrimitiveTopology));
+                                typeof(T3.Graphics.Compat.PrimitiveTopology));
         
         RegisterTypesToProperty(UiProperties.CpuGeometry,
-                                typeof(MeshGeometry),
-                                typeof(CurveGeometry));
+                                typeof(Geometry));
 
         RegisterTypesToProperty(UiProperties.CpuFields,
                                 typeof(ScalarField),
@@ -100,7 +101,7 @@ internal static class UiRegistration
 
         RegisterTypesToProperty(UiProperties.ShaderGraph,
                                 typeof(ShaderGraphNode));
-        
+
         RegisterTypesToProperty(UiProperties.AudioGraph,
                                 typeof(AudioGraphNode));
 
@@ -109,6 +110,7 @@ internal static class UiRegistration
                                 // system types
                                 RegisterIOType(typeof(float), () => new FloatInputUi(), () => new FloatOutputUi());
         RegisterIOType(typeof(int), () => new IntInputUi());
+        RegisterIOType(typeof(Guid), () => new GuidInputUi());
         RegisterIOType(typeof(bool), () => new BoolInputUi(), () => new BoolOutputUi());
         RegisterIOType(typeof(double), () => new FloatInputUi(), () => new FloatOutputUi());
 
@@ -122,6 +124,8 @@ internal static class UiRegistration
         RegisterIOType(typeof(string), () => new StringInputUi(), () => new StringOutputUi());
         RegisterIOType(typeof(List<string>), () => new StringListInputUi(), () => new StringListOutputUi());
         RegisterIOType(typeof(List<Vector4>), () => new ColorListInputUi(), () => new ColorListOutputUi());
+        RegisterIOType(typeof(List<Guid>), () => new GuidListInputUi());
+        T3.Editor.Gui.Windows.OutputSetup.SetupParameterView.RegisterGuidListHooks();
         
         // t3 core types
         RegisterIOType(typeof(Curve), () => new CurveInputUi());
@@ -140,8 +144,10 @@ internal static class UiRegistration
         RegisterIOType(typeof(Texture3dWithViews), null, () => new Texture3dOutputUi());
         RegisterIOType(typeof(Command), null, () => new CommandOutputUi());
         RegisterIOType(typeof(BufferWithViews), null, () => new BufferWithViewsOutputUi());
+        RegisterIOType(typeof(MeshBuffers), null, () => new MeshBuffersOutputUi());
         RegisterIOType(typeof(SceneSetup), () => new SceneSetupInputUi(), () => new SceneSetupOutputUi());
-        RegisterIOType(typeof(MeshGeometry), null, () => new MeshGeometryOutputUi());
+        RegisterIOType(typeof(Geometry), null, () => new GeometryOutputUi());
+        RegisterIOType(typeof(AudioGraphNode), null, () => new AudioGraphNodeOutputUi());
 
         return;
 

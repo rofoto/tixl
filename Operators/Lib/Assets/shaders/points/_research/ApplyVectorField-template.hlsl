@@ -11,7 +11,7 @@ cbuffer Params : register(b0)
     /*{FLOAT_PARAMS}*/
 }
 
-cbuffer Params : register(b1)
+cbuffer Params2 : register(b1)
 {
     float Strength;
     float3 UpVector;
@@ -20,7 +20,7 @@ cbuffer Params : register(b1)
     float ScaleLength;
 }
 
-cbuffer Params : register(b2)
+cbuffer IntParams : register(b2)
 {
     int Normalize;
     int StrengthFactor;
@@ -114,7 +114,7 @@ static const float NoisePhase = 0;
     p.FX1 = lerp(p.FX1, results[SetFx1To], strength);
 
     results[0] = p.FX2;
-    p.FX2 = lerp(p.FX1, results[SetFx2To], strength);
+    p.FX2 = lerp(p.FX2, results[SetFx2To], strength);
 
     ResultPoints[i.x] = p;
 }

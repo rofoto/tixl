@@ -43,7 +43,7 @@ internal sealed class UtilitiesWindow : Window
         ImGui.BeginChild("categories", new Vector2(160 * T3Ui.UiScaleFactor, -1), ImGuiChildFlags.Borders, ImGuiWindowFlags.NoScrollbar);
         {
             ImGui.PushStyleVar(ImGuiStyleVar.ButtonTextAlign, new Vector2(0, 0.5f));
-            FormInputs.AddSegmentedButtonWithLabel(ref _activeCategory, "", 150 * T3Ui.UiScaleFactor);
+            CustomComponents.SelectButtonColumn(ref _activeCategory, 150 * T3Ui.UiScaleFactor);
             ImGui.PopStyleVar();
         }
         ImGui.EndChild();
@@ -65,13 +65,14 @@ internal sealed class UtilitiesWindow : Window
                         {
                             ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.5f / (index + 1) + 0.5f));
                             ImGui.PushFont(index == 0 ? Fonts.FontBold : Fonts.FontNormal);
+                            // Repeated command names are the norm here, so the row index carries the id.
                             if (c is MacroCommand macroCommand)
                             {
-                                ImGui.Selectable($"{c.Name} ({macroCommand.Count})");
+                                ImGui.Selectable($"{c.Name} ({macroCommand.Count})##{index}");
                             }
                             else
                             {
-                                ImGui.Selectable(c.Name);
+                                ImGui.Selectable($"{c.Name}##{index}");
                             }
 
                             ImGui.PopFont();
@@ -91,7 +92,7 @@ internal sealed class UtilitiesWindow : Window
                         {
                             ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.5f / (index + 1) + 0.5f));
                             ImGui.PushFont(index == 0 ? Fonts.FontBold : Fonts.FontNormal);
-                            ImGui.Selectable($" {c})");
+                            ImGui.Selectable($" {c})##{index}");
                             ImGui.PopFont();
                             ImGui.PopStyleColor();
                             index++;
@@ -163,7 +164,7 @@ internal sealed class UtilitiesWindow : Window
 
                     if (ThumbnailManager.AtlasSrv != null)
                     {
-                        ImGui.Image(ThumbnailManager.AtlasSrv.NativePointer, new Vector2(1024));
+                        ImGui.Image((IntPtr)ThumbnailManager.AtlasSrv.ImGuiTextureId, new Vector2(1024));
                     }
 
                     break;

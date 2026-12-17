@@ -1,17 +1,20 @@
 #nullable enable
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
+using System.Text;
 using T3.Core.Compilation;
 using T3.Core.IO;
 using T3.Core.Model;
 using T3.Core.Resource.Assets;
 using T3.Core.Settings;
+using T3.Editor.ExtensionPackages;
 using T3.Editor.Gui.Interaction.StartupCheck;
 using T3.Editor.Gui.Interaction.Variations.Model;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.Migrations.AssetPaths;
 using T3.Editor.Migrations.Variations;
 using T3.Editor.Migrations.AudioClips;
+using T3.Editor.Migrations.SymbolFiles;
 using T3.Editor.UiModel;
 
 namespace T3.Editor.Compilation;
@@ -50,6 +53,12 @@ internal static partial class ProjectSetup
 
         var totalStopwatch = System.Diagnostics.Stopwatch.StartNew();
 
+        // Installs and removals chosen in Settings -> Extensions; nothing of them is loaded yet
+        InstalledExtensions.ApplyPendingChanges();
+
+        // Renames requested in the Hub; must run before the project files are found
+        ProjectRenaming.ApplyPendingRenames();
+
         if (!isDebugBuild)
         {
             // Load pre-built built-in packages as read-only
@@ -58,21 +67,19 @@ internal static partial class ProjectSetup
 
         // Find project files
         var csProjFiles = FindCsProjFiles(isDebugBuild);
+        OptionalPackagesInSourceBuilds.PublishSkipped();
 
         // Load projects
         LoadProjects(csProjFiles, forceRecompile, out var failedProjects);
         var projectsMs = totalStopwatch.ElapsedMilliseconds;
+
+        LoadInstalledExtensions();
 
         // Keep projects that failed to load visible and recoverable instead of silently dropping them
         // — a single broken project shouldn't just vanish from the Hub.
         BrokenProjects.Clear();
         foreach (var failed in failedProjects)
         {
-            // Archived projects also land in failedProjects (success, but intentionally not loaded);
-            // only genuine failures are "broken".
-            if (failed.success)
-                continue;
-
             BrokenProjects.Add(new BrokenProjectInfo(failed.fileInfo, failed.csProjFile,
                                                      failed.failureReason ?? "The project could not be loaded.",
                                                      failed.hint,
@@ -141,14 +148,15 @@ internal static partial class ProjectSetup
     }
 
     /// <summary>
-    /// Summarises symbols that lost children on load (missing package) into one clear warning, since
-    /// the per-child console warnings are just raw Guids and easy to miss. These symbols are protected
-    /// from being saved over (see <see cref="Symbol.HasUnresolvedChildren"/>), so nothing is lost.
+    /// Names the operators that are missing in each symbol (see <see cref="Symbol.UnresolvedChildren"/>)
+    /// in one summary. They are written back on save, so nothing is lost.
     /// </summary>
     private static void WarnAboutUnresolvedChildren(EditorSymbolPackage[] packages)
     {
         var affectedSymbols = 0;
         var totalChildren = 0;
+        var details = new StringBuilder();
+        var readOnlyDetails = new StringBuilder();
         foreach (var package in packages)
         {
             foreach (var symbol in package.Symbols.Values)
@@ -156,17 +164,55 @@ internal static partial class ProjectSetup
                 if (!symbol.HasUnresolvedChildren)
                     continue;
 
-                affectedSymbols++;
-                totalChildren += symbol.UnresolvedChildCount;
+                if (package.TryGetSymbolFilePath(symbol, out var symbolFilePath))
+                    PreV4_4ChildNameComments.ReadFor(symbol, symbolFilePath);
+
+                // Shipped packages such as Examples may use operators of optional packages; that is expected
+                // and can't be fixed by the user, so it only goes to the debug log.
+                var target = details;
+                if (package.IsReadOnly || AreAllExpectedMissing(symbol))
+                {
+                    target = readOnlyDetails;
+                }
+                else
+                {
+                    affectedSymbols++;
+                    totalChildren += symbol.UnresolvedChildren.Count;
+                }
+
+                target.Append($"\n  {package.DisplayName} / [{symbol.Name}]: ");
+                for (var index = 0; index < symbol.UnresolvedChildren.Count; index++)
+                {
+                    var child = symbol.UnresolvedChildren[index];
+                    if (index > 0)
+                        target.Append(", ");
+
+                    target.Append(child.DisplayName);
+                }
             }
         }
+
+        if (readOnlyDetails.Length > 0)
+            Log.Debug("Shipped packages use operators of packages that are not installed:" + readOnlyDetails);
 
         if (affectedSymbols == 0)
             return;
 
-        Log.Warning($"{totalChildren} operator(s) across {affectedSymbols} symbol(s) could not be loaded — "
-                    + "most likely a missing package. Those symbols are protected: the editor will not save over "
-                    + "them, so nothing is lost. Install the missing package(s) and reload to restore them.");
+        Log.Warning($"{totalChildren} operator(s) in {affectedSymbols} symbol(s) are not available — most likely "
+                    + "a missing package or a deleted operator. They are hidden but stay in the files when saving, "
+                    + "and return once the package is installed:" + details);
+    }
+
+    /** True when the symbol only misses operators of packages deliberately not loaded (an optional package skipped in a source build). */
+    internal static bool AreAllExpectedMissing(T3.Core.Operator.Symbol symbol)
+    {
+        foreach (var child in symbol.UnresolvedChildren)
+        {
+            if (!SymbolPackage.ExpectedMissingSymbolIds.Contains(child.SymbolId))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -190,7 +236,11 @@ internal static partial class ProjectSetup
 
     private static void LoadBuiltInPackages()
     {
-        var directory = Directory.CreateDirectory(_coreOperatorDirectory);
+        // Created only when missing: the app may run from a read-only location (macOS translocates an app that
+        // was opened straight from a download), and there creating even an existing folder fails.
+        var directory = new DirectoryInfo(_coreOperatorDirectory);
+        if (!directory.Exists)
+            directory.Create();
 
         directory
            .EnumerateDirectories("*", SearchOption.TopDirectoryOnly)
@@ -202,6 +252,23 @@ internal static partial class ProjectSetup
                     });
     }
     
+    /** Extensions load after built-in packages and projects, so one that is already loaded (built from source) is skipped. */
+    private static void LoadInstalledExtensions()
+    {
+        var loadedIds = new HashSet<Guid>();
+        foreach (var package in _activePackages)
+            loadedIds.Add(package.Id);
+
+        foreach (var extension in InstalledExtensions.LoadableExtensions(loadedIds.Contains, Program.Version))
+        {
+            var assembly = new AssemblyInformation(extension.AssemblyDirectory);
+            AddToLoadedPackages(extension.IsSource
+                                    ? new SourceExtensionPackage(assembly, extension.Folder)
+                                    : new EditorSymbolPackage(assembly, null));
+            Log.Info($"Loaded extension {Path.GetFileName(extension.Folder)}");
+        }
+    }
+
     private readonly record struct ProjectLoadInfo(
         FileInfo fileInfo,
         CsProjectFile? csProjFile,
@@ -235,15 +302,8 @@ internal static partial class ProjectSetup
                                   
                                   var csProjFile = loadInfo.CsProjectFile!;
 
-                                  // Check if archived before doing anything else
-                                  if (csProjFile.IsArchived)
-                                  {
-                                      lock (ArchivedProjects)
-                                      {
-                                          ArchivedProjects.Add(new ArchivedProjectInfo(csProjFile));
-                                      }
-                                      return new ProjectLoadInfo(fileInfo, csProjFile, true); // Mark as success but don't process further
-                                  }
+                                  if (csProjFile.TryRemoveArchivedFlag())
+                                      Log.Info($"Unarchived project '{csProjFile.Name}': archiving was removed, all projects load now.");
                                   
                                   // Bring the project to the current format before anything reads or
                                   // writes build output - the compile below must already target the
@@ -270,7 +330,7 @@ internal static partial class ProjectSetup
         failedProjects = [];
         foreach (var projectInfo in projectResults)
         {
-            if (projectInfo is { csProjFile: not null, success: true }&& !projectInfo.csProjFile.IsArchived)
+            if (projectInfo is { csProjFile: not null, success: true })
             {
                 var project = new EditableSymbolProject(projectInfo.csProjFile);
                 AddToLoadedPackages(project);
@@ -338,7 +398,8 @@ internal static partial class ProjectSetup
                                                                                                var subDir = Path.GetFileName(path);
                                                                                                return
                                                                                                    !subDir
-                                                                                                      .StartsWith('.'); // ignore things like .git and file sync folders 
+                                                                                                      .StartsWith('.') // ignore things like .git and file sync folders
+                                                                                                   && OptionalPackagesInSourceBuilds.ShouldLoad(path);
                                                                                            }));
             }
             return projectSearchDirectories;

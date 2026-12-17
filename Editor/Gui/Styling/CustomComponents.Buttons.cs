@@ -157,6 +157,18 @@ internal static partial class CustomComponents
     /// </summary>
     public static bool IconButton(Icon icon, Vector2 size, ButtonStates state = ButtonStates.Default)
     {
+        ImGui.PushID((int)icon);
+        var clicked = IconButton("##iconBtn", icon, size, state);
+        ImGui.PopID();
+        return clicked;
+    }
+
+    /// <summary>
+    /// An <see cref="IconButton(Icon, Vector2, ButtonStates)"/> whose ImGui id doesn't depend on the icon, for a
+    /// button that swaps its icon (e.g. while a modifier key is held) and must keep a click that spans the swap.
+    /// </summary>
+    public static bool IconButton(string id, Icon icon, Vector2 size, ButtonStates state = ButtonStates.Default)
+    {
         if (size == Vector2.Zero)
             size = new Vector2(ImGui.GetFrameHeight());
 
@@ -165,9 +177,7 @@ internal static partial class CustomComponents
         PushToolIconStyle(GetRestingIconBackground(isActivated),
                           showHover: state != ButtonStates.Disabled);
 
-        ImGui.PushID((int)icon);
-        var clicked = ImGui.Button("##iconBtn", size);
-        ImGui.PopID();
+        var clicked = ImGui.Button(id, size);
 
         var isHovered = ImGui.IsItemHovered() && state == ButtonStates.Default;
         
@@ -230,8 +240,10 @@ internal static partial class CustomComponents
 
     private static Color GetRestingIconBackground(bool isActivated)
     {
+        // Half as opaque as a pressed button: toolbars lie over the output image, and at full strength an active
+        // icon reads as a dark hole in the bar rather than as "on".
         if (isActivated)
-            return UiColors.BackgroundButtonActivated;
+            return UiColors.BackgroundButtonActivated.Fade(0.5f);
 
         return _useFilledIconBackground ? UiColors.BackgroundButton : Color.Transparent;
     }
@@ -373,11 +385,12 @@ internal static partial class CustomComponents
         return false;
     }
 
-    internal static Vector2 GetCtaButtonSize(string label, Icon icon = Icon.None)
+    /** <paramref name="font"/> defaults to <see cref="Fonts.FontLarge"/>. */
+    internal static Vector2 GetCtaButtonSize(string label, Icon icon = Icon.None, ImFontPtr? font = null)
     {
         var showIcon = icon != Icon.None;
         //var padding = new Vector2(10, 2);
-        ImGui.PushFont(Fonts.FontLarge);
+        ImGui.PushFont(font ?? Fonts.FontLarge);
         var size = ImGui.CalcTextSize(label) + CtaButtonPadding * 2;
         if (showIcon)
             size.X += Icons.FontSize;
@@ -388,9 +401,11 @@ internal static partial class CustomComponents
     
     private static Vector2 CtaButtonPadding => new Vector2(10, 2);
     
-    internal static bool DrawCtaButton(string label, Icon icon, Color textColor, Color bgColor, Color borderColor)
+    /** <paramref name="font"/> defaults to <see cref="Fonts.FontLarge"/>. */
+    internal static bool DrawCtaButton(string label, Icon icon, Color textColor, Color bgColor, Color borderColor, ImFontPtr? font = null)
     {
-        var size = GetCtaButtonSize(label, icon);
+        var labelFont = font ?? Fonts.FontLarge;
+        var size = GetCtaButtonSize(label, icon, labelFont);
 
         var clicked = ImGui.InvisibleButton(label, size);
         var min = ImGui.GetItemRectMin();
@@ -398,9 +413,15 @@ internal static partial class CustomComponents
         var dl = ImGui.GetWindowDrawList();
         var isHovered = ImGui.IsItemHovered();
 
-        dl.AddRectFilled(min, max, bgColor.Fade(isHovered ? 0.8f : 1f), 5);
+        // Painted straight into the draw list, which ImGui's disabled fade never reaches — so the style alpha
+        // (which BeginDisabled lowers) is applied by hand, or a disabled CTA looks exactly like a live one.
+        var alpha = ImGui.GetStyle().Alpha;
+        textColor = textColor.Fade(alpha);
+        borderColor = borderColor.Fade(alpha);
+
+        dl.AddRectFilled(min, max, bgColor.Fade((isHovered ? 0.8f : 1f) * alpha), 5);
         dl.AddRect(min, max, borderColor, 5);
-        dl.AddText(Fonts.FontLarge, Fonts.FontLarge.FontSize, min + CtaButtonPadding,
+        dl.AddText(labelFont, labelFont.FontSize, min + CtaButtonPadding,
                    textColor,
                    label);
 
@@ -466,7 +487,7 @@ internal static partial class CustomComponents
         /// <summary>Barely visible and not meant to be clicked, but its tooltip still shows.</summary>
         Disabled,
 
-        /// <summary>Rare, but currently active — e.g. "has project settings", "show gizmos", "loop mode", console auto-scroll.</summary>
+        /// <summary>Rare, but currently active — e.g. "has composition settings", "show gizmos", "loop mode", console auto-scroll.</summary>
         Activated,
 
         /// <summary>Temporarily important and easy to overlook — e.g. "audio muted", "currently rendering". A remove icon only needs this on hover.</summary>
@@ -474,7 +495,18 @@ internal static partial class CustomComponents
     }
 
     /// <summary>
-    /// Draws an search match underline under the last search item
+    /// Underlines the search match in the <see cref="ImGui.Selectable(string)"/> drawn last. A selectable's item
+    /// rect is grown by half the item spacing on the left and top, so the text starts inside it by that much.
+    /// </summary>
+    public static void DrawSearchMatchUnderlineForLastSelectable(string searchString, ReadOnlySpan<char> label)
+    {
+        var spacing = ImGui.GetStyle().ItemSpacing;
+        var textOrigin = ImGui.GetItemRectMin() + new Vector2(MathF.Truncate(spacing.X * 0.5f), MathF.Truncate(spacing.Y * 0.5f));
+        DrawSearchMatchUnderline(searchString, label, textOrigin);
+    }
+
+    /// <summary>
+    /// Draws a search match underline for text drawn at <paramref name="offset"/> in the current font.
     /// </summary>
     public static void DrawSearchMatchUnderline(string searchString, ReadOnlySpan<char> strId, Vector2 offset)
     {
@@ -497,6 +529,23 @@ internal static partial class CustomComponents
                   offset
                   + new Vector2( sizeBefore.X, fontSize) ;
                     
-        ImGui.GetWindowDrawList().AddLine(min, min + new Vector2(sizeMatch.X,0), UiColors.BackgroundActive);
+        var thickness = MathF.Max(1, MathF.Round(T3Ui.UiScaleFactor));
+        ImGui.GetWindowDrawList().AddLine(min.Floor(), (min + new Vector2(sizeMatch.X, 0)).Floor(), UiColors.BackgroundActive, thickness);
+    }
+    
+    /// <summary>
+    /// Fills the current window or child with an opaque backdrop. Call it right after <c>BeginChild</c>
+    /// (with <c>NoBackground</c> set) and before the content, so it sits under the child's own items but
+    /// over whatever was drawn earlier in the parent, e.g. a title the child floats above.
+    /// </summary>
+    /// <param name="color">Fill color; defaults to the style's window background. Alpha is forced to 1.</param>
+    public static void DrawOpaqueChildBackground(Vector4? color = null)
+    {
+        var bg = color ?? ImGui.GetStyle().Colors[(int)ImGuiCol.WindowBg];
+        bg.W = 1f;
+        var min = ImGui.GetWindowPos();
+        var max = ImGui.GetWindowPos() + ImGui.GetWindowSize();
+
+        ImGui.GetWindowDrawList().AddRectFilled(min, max, ImGui.ColorConvertFloat4ToU32(bg));
     }
 }

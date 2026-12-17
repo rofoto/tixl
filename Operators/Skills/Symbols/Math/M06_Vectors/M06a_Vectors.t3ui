@@ -2,17 +2,20 @@
   "FormatVersion": 3,
   "Id": "55a03e82-39a1-4559-a5af-0ccc0e9c0f81"/*M06a_Vectors*/,
   "Description": "Vectors",
+  "SymbolTags": "16384",
   "InputUis": [],
   "SymbolChildUis": [
     {
-      "ChildId": "6636cf26-fbbf-4bea-bf88-e7170cbe1ad6"/*DrawQuiz*/,
+      "ChildId": "6636cf26-fbbf-4bea-bf88-e7170cbe1ad6",
+      "SymbolName": "Lib.flow.skillQuest.DrawQuiz",
       "Position": {
         "X": 1693.2708,
         "Y": 1786.6185
       }
     },
     {
-      "ChildId": "7f56273d-659d-4b0d-be52-4429dabbeca3"/*Text*/,
+      "ChildId": "7f56273d-659d-4b0d-be52-4429dabbeca3",
+      "SymbolName": "Lib.render.basic.Text",
       "SectionId": "f2e58f50-fa7e-47ba-85f6-f889ddbe6007",
       "Position": {
         "X": 1244.7633,
@@ -20,7 +23,8 @@
       }
     },
     {
-      "ChildId": "f4b0eae5-8fc8-4a9b-9637-a398049885da"/*Text*/,
+      "ChildId": "f4b0eae5-8fc8-4a9b-9637-a398049885da",
+      "SymbolName": "Lib.render.basic.Text",
       "Position": {
         "X": 1366.8816,
         "Y": 1568.3276

@@ -1,11 +1,12 @@
 using T3.Core.Animation;
 using T3.Core.Audio;
 using T3.Core.Utils;
+using T3.Core.Audio.Input;
 
 namespace Lib.io.audio;
 
 [Guid("03477b9a-860e-4887-81c3-5fe51621122c")]
-public sealed class AudioReaction : Instance<AudioReaction>, IStatusProvider
+public sealed class AudioReaction : Instance<AudioReaction>
 {
     [Output(Guid = "E1749C60-41F0-4E8F-9317-909EF31EEEF1", DirtyFlagTrigger = DirtyFlagTrigger.Animated)]
     public readonly Slot<float> Level = new();
@@ -40,14 +41,9 @@ public sealed class AudioReaction : Instance<AudioReaction>, IStatusProvider
         
     private void Update(EvaluationContext context)
     {
-        if (context.IntVariables.TryGetValue("__MotionBlurPass", out var motionBlurPass))
-        {
-            if (motionBlurPass > 0)
-            {
-                //Log.Debug($"Skip motion blur pass {motionBlurPass}");
-                return;
-            }
-        }
+        // A repeat of this frame (motion blur sample, cube face) must not advance the state again.
+        if (context.RenderPass.IsRepeatOfFrame)
+            return;
         
         if (Math.Abs(context.LocalFxTime - _lastEvalTime) < 0.001f)
             return;
@@ -59,9 +55,9 @@ public sealed class AudioReaction : Instance<AudioReaction>, IStatusProvider
             _lastHitTime = timeSinceLastHit;
         }
             
-        // if (!string.IsNullOrEmpty(context.Playback.Settings?.AudioInputDeviceName) && !WasapiAudioInput.DevicesInitialized)
+        // if (!string.IsNullOrEmpty(context.Playback.Settings?.AudioInputDeviceName) && !AudioInput.DevicesInitialized)
         // {
-        //     WasapiAudioInput.Initialize(context.Playback.Settings);
+        //     AudioInput.Initialize(context.Playback.Settings);
         // }
 
         if (MathUtils.WasTriggered(Reset.GetValue(context), ref _reset))
@@ -201,16 +197,6 @@ public sealed class AudioReaction : Instance<AudioReaction>, IStatusProvider
         _sourceAnalysis.Update(channel);
         return _sourceAnalysis;
     }
-
-    // Same trap [AudioLevel] documents: a side-branch tap silently reads zero for engine-owned channels.
-    IStatusProvider.StatusLevel IStatusProvider.GetStatusLevel()
-        => Source.HasInputConnections && _node.RealisedSubmixes.Count == 0 && _node.HasExternallyManagedLeaf()
-               ? IStatusProvider.StatusLevel.Warning
-               : IStatusProvider.StatusLevel.Success;
-
-    string IStatusProvider.GetStatusMessage()
-        => "As a side branch this can't analyse timeline clips or video audio — they read as silence.\n"
-           + "Wire it inline: source → AudioReaction → bus (directly or through combines/effects).";
 
     private readonly AudioGraphNode _node;
     private ChannelAudioAnalysis _sourceAnalysis;

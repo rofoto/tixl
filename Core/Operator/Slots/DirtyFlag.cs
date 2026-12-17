@@ -1,5 +1,8 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
+
+using System.Collections.Generic;
 
 namespace T3.Core.Operator.Slots;
 
@@ -8,6 +11,8 @@ namespace T3.Core.Operator.Slots;
 /// ValueVersion tracks the version of the currently cached value. A slot is considered "dirty" whenever SourceVersion > ValueVersion,
 /// triggering an update that recalculates the logic and synchronizes the two counters. This mechanism allows the engine to skip redundant
 /// calculations by ensuring that work is only performed when a dependency has actually incremented its version.
+/// Versions are unique across all slots, because a connected slot adopts its source's version: after rewiring to another
+/// source, a per-slot counter could hand it the very version it had already cached and the new value would be skipped.
 /// </summary>
 public sealed class DirtyFlag
 {
@@ -20,6 +25,9 @@ public sealed class DirtyFlag
 
     public static int GlobalInvalidationTick = 0;
 
+    /** Slots the current invalidation walk actually descended into — how far a "mark everything dirty" reaches. */
+    public static int InvalidationVisits;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Invalidate()
     {
@@ -28,7 +36,7 @@ public sealed class DirtyFlag
             return SourceVersion;
         
         InvalidationTick = GlobalInvalidationTick;
-        SourceVersion++;
+        SourceVersion = NextVersion();
 
         return SourceVersion;
     }
@@ -36,7 +44,7 @@ public sealed class DirtyFlag
     public void ForceInvalidate()
     {
         InvalidationTick = GlobalInvalidationTick;
-        SourceVersion++;
+        SourceVersion = NextVersion();
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -59,10 +67,14 @@ public sealed class DirtyFlag
     }
 
     public int ValueVersion;
-    public int SourceVersion = 1; // initially dirty
+    public int SourceVersion = NextVersion(); // initially dirty
 
     // editor-specific value
     public int FramesSinceLastUpdate => (_globalTickCount - 1 - _lastUpdateTick) / GlobalTickDiffPerFrame;
+
+    /// <summary>Whether the slot ran its update since the ticks were advanced for this frame — i.e. some other
+    /// consumer already evaluated it, and a view can show the value without invalidating the graph again.</summary>
+    public bool WasUpdatedThisFrame => _lastUpdateTick >= _globalTickCount;
 
     public DirtyFlagTrigger Trigger
     {
@@ -79,19 +91,38 @@ public sealed class DirtyFlag
     internal bool TriggerIsEnabled;
     internal bool TriggerIsAnimated;
 
-    // editor-specific value
+    /// <summary>
+    /// Editor-specific: how often the slot updated in the current frame, or in the previous one if it hasn't
+    /// updated yet in this one. Each update within a frame advances the tick by one from the frame's start tick.
+    /// </summary>
     public int NumUpdatesWithinFrame
     {
         get
         {
-            var updatesSinceLastFrame = _lastUpdateTick - _globalTickCount;
-            var shift = (-updatesSinceLastFrame >= GlobalTickDiffPerFrame) ? GlobalTickDiffPerFrame : 0;
-            return Math.Max(updatesSinceLastFrame + shift + 1, 0); // shift corrects if update was one frame ago
+            var ticksSinceFrameStart = _lastUpdateTick - _globalTickCount;
+            if (ticksSinceFrameStart >= 0)
+                return ticksSinceFrameStart + 1;
+
+            var ticksSincePreviousFrameStart = ticksSinceFrameStart + GlobalTickDiffPerFrame;
+            return ticksSincePreviousFrameStart >= 0 ? ticksSincePreviousFrameStart + 1 : 0;
         }
     }
 
     internal int InvalidationTick = -1;
+
+    /// <summary>
+    /// The <see cref="GlobalInvalidationTick"/> of the last invalidation pass that reached this slot. A pass walks
+    /// everything it evaluates, unchanged parts included, so this tells whether anything still pulls the slot even
+    /// when its value has not been updated for a long time.
+    /// </summary>
+    public int LastInvalidationTick => InvalidationTick;
     private const int GlobalTickDiffPerFrame = 100; // each frame differs with 100 ticks to last one
     private static int _globalTickCount;
     private int _lastUpdateTick;
+
+    /** Wraps around after 2^32 invalidations; versions are only compared for equality, so that stays harmless. */
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int NextVersion() => Interlocked.Increment(ref _lastIssuedVersion);
+
+    private static int _lastIssuedVersion;
 }

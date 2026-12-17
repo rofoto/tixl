@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Runtime.Loader;
 using Sdcb.FFmpeg.Raw;
 using Sdcb.FFmpeg.Utils;
 using T3.Core.Logging;
@@ -83,7 +84,8 @@ public static class FfmpegLibrary
                               || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TIXL_FFMPEG_ALLOW_RESTRICTED"));
         if (isRestricted && !allowRestricted)
         {
-            StatusError = "Bundled FFmpeg build is GPL/non-free and not permitted — an LGPL build is required.";
+            StatusError = "Bundled FFmpeg build is GPL/non-free and not permitted — an LGPL build is required. "
+                          + "For development, TIXL_FFMPEG_ALLOW_RESTRICTED=1 allows it.";
             Log.Warning(StatusError);
             return;
         }
@@ -122,14 +124,18 @@ public static class FfmpegLibrary
                                  };
     }
 
-    // The FFmpeg DLLs live next to this assembly, which is not on the OS DLL search path inside the editor's
-    // custom operator load context. So a library's inter-dependencies (avcodec → avutil/swresample) won't
-    // resolve by name. Pre-load each by full path, avutil first, so dependencies are already in the process.
+    // The FFmpeg libraries live next to this assembly, which is not on the OS library search path inside the
+    // editor's custom operator load context. So a library's inter-dependencies (avcodec → avutil/swresample)
+    // won't resolve by name. Pre-load each by full path, avutil first, so dependencies are already in the
+    // process by the time something needs them - the loader then matches them by name and loads nothing twice.
     private static void PreloadNativeLibraries()
     {
         var directory = Path.GetDirectoryName(typeof(FfmpegLibrary).Assembly.Location);
         if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
             return;
+
+        if (OperatingSystem.IsMacOS() && !Directory.EnumerateFiles(directory).Any(IsFfmpegLibrary))
+            UseInstalledLibrariesOnMac();
 
         static int LoadOrder(string fileName)
             => fileName.Contains("avutil") ? 0
@@ -137,7 +143,7 @@ public static class FfmpegLibrary
                : fileName.Contains("swscale") ? 2
                : 3;
 
-        var libraries = Directory.GetFiles(directory, "*.dll")
+        var libraries = Directory.GetFiles(directory)
                                  .Where(IsFfmpegLibrary)
                                  .OrderBy(path => LoadOrder(Path.GetFileName(path)));
 
@@ -145,10 +151,67 @@ public static class FfmpegLibrary
             NativeLibrary.TryLoad(path, out _);
     }
 
+    /// <summary>
+    /// The macOS app bundles an LGPL build next to this assembly (Installer/macOS/build-dmg.sh); a build from source
+    /// has none, so a development machine uses an installed one: the folder in TIXL_FFMPEG_DIR, or Homebrew's ffmpeg@7 (FFmpeg 7.x = avcodec-61, which these bindings need; plain
+    /// "ffmpeg" is already 8.x). Sdcb.FFmpeg asks for "libavutil.59.dylib" by name and finds nothing outside
+    /// the standard paths, so the request falls through to this handler.
+    /// </summary>
+    /// <remarks>
+    /// Loaded by the resolved Cellar path, never copied: Homebrew's libraries reference each other by absolute
+    /// path, and a copy next to this assembly would put a second avutil into the process. Homebrew builds are
+    /// GPL, so the license check below still refuses them unless TIXL_FFMPEG_ALLOW_RESTRICTED is set.
+    /// </remarks>
+    private static void UseInstalledLibrariesOnMac()
+    {
+        string[] candidates =
+            [
+                Environment.GetEnvironmentVariable("TIXL_FFMPEG_DIR") ?? string.Empty,
+                "/opt/homebrew/opt/ffmpeg@7/lib",
+                "/usr/local/opt/ffmpeg@7/lib",
+            ];
+
+        var folder = candidates.FirstOrDefault(c => c.Length > 0 && Directory.Exists(c));
+        if (folder == null)
+        {
+            Log.Debug("FFmpeg: no libraries next to the Video package and none installed (brew install ffmpeg@7).");
+            return;
+        }
+
+        var bindings = AssemblyLoadContext.GetLoadContext(typeof(ffmpeg).Assembly) ?? AssemblyLoadContext.Default;
+        bindings.ResolvingUnmanagedDll += (_, name) =>
+                                          {
+                                              var path = Path.Combine(folder, name);
+                                              if (!File.Exists(path))
+                                                  return IntPtr.Zero;
+
+                                              var resolved = new FileInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
+                                              return NativeLibrary.TryLoad(resolved, out var handle) ? handle : IntPtr.Zero;
+                                          };
+
+        Log.Debug($"FFmpeg: using the libraries installed in {folder}.");
+    }
+
+    /// <summary>
+    /// Matches the libav* family under either naming scheme: "avcodec-61.dll" on Windows, "libavcodec.so.61"
+    /// elsewhere - the version suffix rules out matching by extension.
+    /// </summary>
     private static bool IsFfmpegLibrary(string path)
     {
         var name = Path.GetFileName(path);
-        return name.StartsWith("av") || name.StartsWith("sw") || name.StartsWith("postproc");
+        if (name.StartsWith("lib", StringComparison.Ordinal))
+            name = name[3..];
+
+        if (!name.StartsWith("av", StringComparison.Ordinal)
+            && !name.StartsWith("sw", StringComparison.Ordinal)
+            && !name.StartsWith("postproc", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+               || name.Contains(".so", StringComparison.Ordinal)
+               || name.EndsWith(".dylib", StringComparison.Ordinal);
     }
 
     private static readonly object _initLock = new();

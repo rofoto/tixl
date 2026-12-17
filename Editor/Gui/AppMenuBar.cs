@@ -1,4 +1,5 @@
 #nullable enable
+using System.IO;
 using System.Threading.Tasks;
 using ImGuiNET;
 using T3.Core.Compilation;
@@ -11,6 +12,8 @@ using T3.Editor.Gui.Input;
 using T3.Editor.Gui.Interaction;
 using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.Interaction.StartupCheck;
+using T3.Editor.Gui.MagGraph.Interaction;
+using T3.Editor.Gui.MagGraph.Ui;
 using T3.Editor.Migrations.AssetPaths;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.UiHelpers;
@@ -63,7 +66,11 @@ internal static class AppMenuBar
             ImGui.PopStyleVar(3);
 
             DrawVersionIndicator();
+            AutoBackup.UnsavedChangesIndicator.Draw();
             DrawErrorsIndicator();
+            DrawGpuMemoryIndicator();
+            Windows.OutputSetup.OutputsIndicator.Draw();
+            Interaction.Gamepad.GamepadIndicator.Draw();
             T3Metrics.DrawRenderPerformanceGraph();
 
             ImGui.SameLine();
@@ -80,6 +87,11 @@ internal static class AppMenuBar
 
             Program.StatusErrorLine.Draw();
             DrawDebugServerIndicator();
+
+            // Toasts cover the log message and its clear button, left of the debug server indicator
+            var reservedRight = App.DebugProtocol.DebugServer.IsRunning ? ImGui.GetFrameHeight() : 0;
+            ActionToast.SetMenuBarArea(ImRect.RectWithSize(ImGui.GetWindowPos(), ImGui.GetWindowSize()), reservedRight,
+                                       Program.StatusErrorLine.MessageMinX, Program.StatusErrorLine.TextTop);
 
             ImGui.EndMainMenuBar();
         }
@@ -135,6 +147,37 @@ internal static class AppMenuBar
         }
     }
 
+    /// <summary>
+    /// Warns while another application has taken so much video memory that ours no longer fits in the budget the
+    /// driver grants us. Only then: TiXL filling the card by itself is normal and costs nothing, while being
+    /// pushed past the budget pages resources per frame and reads as the renderer having become slow.
+    /// </summary>
+    private static void DrawGpuMemoryIndicator()
+    {
+        App.GpuMemoryBudget.UpdateFrame();
+        if (!App.GpuMemoryBudget.IsOversubscribed)
+            return;
+
+        ImGui.SameLine(0, AppBarSpacingX);
+        Icon.Warning.DrawAtCursor(UiColors.StatusAttention);
+        ImGui.SameLine(0, 4 * T3Ui.UiScaleFactor);
+        CustomComponents.StylizedText("GPU memory", Fonts.FontNormal, UiColors.StatusAttention);
+
+        if (!ImGui.IsItemHovered())
+            return;
+
+        CustomComponents.BeginTooltip(400);
+        CustomComponents.StylizedText("Another application is using the GPU's memory", Fonts.FontNormal, UiColors.Text);
+        ImGui.TextWrapped($"TiXL holds {GigaBytes(App.GpuMemoryBudget.UsageBytes)} while the driver currently grants it "
+                          + $"{GigaBytes(App.GpuMemoryBudget.BudgetBytes)}. What doesn't fit is moved in and out of graphics "
+                          + "memory for every frame that needs it, which can cost tens of milliseconds and looks like slow rendering.\n\n"
+                          + "Close whatever else is using the GPU (browsers and design tools are the usual culprits), or render at "
+                          + "a lower resolution or with less multisampling.");
+        CustomComponents.EndTooltip();
+    }
+
+    private static string GigaBytes(long bytes) => $"{bytes / (1024.0 * 1024 * 1024):0.0} GB";
+
     private static void DrawErrorsIndicator()
     {
         ImGui.SameLine(0, AppBarSpacingX);
@@ -174,7 +217,7 @@ internal static class AppMenuBar
                 {
                     if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
                     {
-                        OperatorDiagnostics.StatusUpdates.Clear();
+                        OperatorDiagnostics.ClearAll();
                     }
 
                     CustomComponents.HelpText("Recent Operators problems. Click to clear...");
@@ -247,7 +290,7 @@ internal static class AppMenuBar
     // Thin wrappers over the styled menu components so the AppMenu dropdowns match the graph context menu.
     // The label seeds a stable id (DrawMenuItem also keys its hit-test off the label), and the active
     // toggle is emphasized while everything else is muted — same model as the context menu.
-    private static bool MenuItem(string label, string? shortcut = null, bool isChecked = false, bool isEnabled = true)
+    internal static bool MenuItem(string label, string? shortcut = null, bool isChecked = false, bool isEnabled = true)
         => CustomComponents.DrawMenuItem(label.GetHashCode(), Icon.None, label, shortcut, isChecked, isEnabled,
                                          reserveIconColumn: false,
                                          state: isChecked ? CustomComponents.ButtonStates.Emphasized : CustomComponents.ButtonStates.Default);
@@ -262,58 +305,33 @@ internal static class AppMenuBar
     }
 
     // Nested submenu header (NOT for the horizontal top-level bar entries, which stay native ImGui.BeginMenu).
-    private static bool BeginSubMenu(string label, bool isEnabled = true)
+    internal static bool BeginSubMenu(string label, bool isEnabled = true)
         => CustomComponents.DrawSubMenu(label.GetHashCode(), label, isEnabled);
 
     private static void DrawMainMenu()
     {
-        if (ImGui.BeginMenu("TiXL"))
+        if (ImGui.BeginMenu(PlatformNames.MainMenu))
         {
-            var currentProject = ProjectView.Focused?.OpenedProject.Package;
+            var projectView = ProjectView.Focused;
+            var currentProject = projectView?.OpenedProject.Package;
             UserSettings.Config.ShowMainMenu = true;
 
-            var showNewTemplateOption = !T3Ui.IsCurrentlySaving && currentProject != null;
-            
+            CustomComponents.DrawMenuGroupLabel("Projects");
+
+            // Deferred to the end of the menu bar, because the items below still read the project view.
+            if (MenuItem("Show Projects", isEnabled: projectView != null))
+                _projectViewToClose = projectView;
+
             if (MenuItem("New Project..."))
             {
                 T3Ui.NewProjectDialog.ShowNextFrame();
             }
 
-            if (MenuItem("New Operator...", UserActions.New.ListShortcuts(), isEnabled: showNewTemplateOption))
+            if (currentProject is EditableSymbolProject { IsReadOnly: false } project)
             {
-                T3Ui.CreateFromTemplateDialog.ShowNextFrame();
-            }
-
-            if (BeginSubMenu("Recent Projects", !T3Ui.IsCurrentlySaving && EditableSymbolProject.AllProjects.Any(x => x.HasHome)))
-            {
-                foreach (var package in EditableSymbolProject.AllProjects)
-                {
-                    if (!package.HasHome)
-                        continue;
-
-                    var name = package.DisplayName;
-
-                    if (MenuItem(name))
-                    {
-                        if (GraphWindow.GraphWindowInstances.Count > 0)
-                        {
-                            BlockingWindow.Instance.ShowMessageBox("Would you like to open this project in a new window?", "Opening " + name, "Yes", "No");
-                        }
-
-                        Log.Error("Not implemented yet");
-                    }
-                }
-                
-                ImGui.EndMenu();
-            }
-
-            if (currentProject is { IsReadOnly: false } && currentProject is EditableSymbolProject project)
-            {
-                //ImGui.Separator();
-
                 if (BeginSubMenu("Open Project in"))
                 {
-                    if (MenuItem("File Explorer"))
+                    if (MenuItem(PlatformNames.FileBrowser))
                     {
                         CoreUi.Instance.OpenWithDefaultApplication(project.Folder);
                     }
@@ -332,15 +350,42 @@ internal static class AppMenuBar
                 }
             }
 
-            CustomComponents.SeparatorLine();
+            if (MenuItem("Edit Output Setup", UserActions.ToggleOutputSetup.ListShortcuts(), isEnabled: projectView != null))
+                Windows.Output.OutputWindow.EnterSetupOnPrimaryWindow();
 
-            // Disabled, at least for now, as this is an incomplete (or not even started) operation on the Main branch atm
-            if (MenuItem("Import Operators", isEnabled: !T3Ui.IsCurrentlySaving))
+            if (MenuItem("Edit Composition Settings", isEnabled: projectView != null))
+                WindowManager.CompositionSettingsWindow.Config.Visible = true;
+
+            if (MenuItem("Save Project Thumbnail", isEnabled: currentProject != null && RenderProcess.MainOutputTexture != null))
             {
-                BlockingWindow.Instance.ShowMessageBox("This feature is not yet available in the main branch. Stay tuned for updates!",
-                                                       "Not yet implemented");
-                //_importDialog.ShowNextFrame();
+                ThumbnailManager.SaveThumbnail(currentProject!.Id, currentProject, RenderProcess.MainOutputTexture!, ThumbnailManager.Categories.PackageMeta);
             }
+
+            var exportChildUis = projectView?.NodeSelection.GetSelectedChildUis().ToList();
+            string? exportBlockedReason = null;
+            if (projectView?.CompositionInstance == null || exportChildUis is not { Count: 1 }
+                || !projectView.CompositionInstance.Children.TryGetChildInstance(exportChildUis[0].Id, out var exportTarget))
+            {
+                exportBlockedReason = "Select the one operator to export in the graph.";
+            }
+            else if (!PlayerExporter.CanExport(exportTarget))
+            {
+                exportBlockedReason = PlayerExporter.NoContentSupplierReason;
+            }
+
+            if (MenuItem("Export as Executable", isEnabled: exportBlockedReason == null))
+            {
+                PlayerExporter.ExportAndReport(projectView!.CompositionInstance!, exportChildUis![0]);
+            }
+
+            if (exportBlockedReason != null && ImGui.IsItemHovered())
+                ImGui.SetTooltip(exportBlockedReason);
+
+            if (MenuItem("Free GPU Memory"))
+                App.GpuResourceReleasing.RequestReleaseAll();
+
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Releases every render target that can be rebuilt. Each one re-renders when it is next shown.");
 
             CustomComponents.SeparatorLine();
 
@@ -354,92 +399,13 @@ internal static class AppMenuBar
                 T3Ui.SaveInBackground(saveAll: true);
             }
 
-            if (MenuItem("Set Project Thumbnail", isEnabled: RenderProcess.MainOutputTexture != null))
-            {
-                if (currentProject != null && RenderProcess.MainOutputTexture != null)
-                {
-                    ThumbnailManager.SaveThumbnail(currentProject.Id, currentProject, RenderProcess.MainOutputTexture, ThumbnailManager.Categories.PackageMeta);
-                }
-            }
-
-            CustomComponents.SeparatorLine();
-
-            if (BeginSubMenu("Development Tools"))
-            {
-                if (MenuItem("Skill Map Editor"))
-                    SkillMapEditor.ShowNextFrame();
-
-                if (MenuItem("Tour Point Editor"))
-                    EditTourPointsPopup.ShowNextFrame();
-
-                CustomComponents.SeparatorLine();
-
-                if (MenuItem("Fix Asset Paths"))
-                    ConformAssetPaths.ConformAllPaths();
-
-                if (MenuItem("Check Symbol Dependencies"))
-                {
-                    SymbolAnalysis.LogInvalidSymbolDependencies();
-                    SymbolAnalysis.LogInvalidAssetReference();
-                }
-
-                if (BeginSubMenu("Clear Shader Cache"))
-                {
-                    if (MenuItem("Editor Only"))
-                        ShaderCompiler.DeleteShaderCache(all: false);
-
-                    if (MenuItem("All Editor and Player Versions"))
-                        ShaderCompiler.DeleteShaderCache(all: true);
-
-                    ImGui.EndMenu();
-                }
-
-                if (BeginSubMenu("Documentation"))
-                {
-                    if (MenuItem("Export as WIKI"))
-                        ExportWikiDocumentation.ExportWiki();
-
-                    if (MenuItem("Export to JSON"))
-                        ExportDocumentationStrings.ExportDocumentationAsJson();
-
-                    if (MenuItem("Import from JSON"))
-                        ExportDocumentationStrings.ImportDocumentationAsJson();
-
-                    ImGui.EndMenu();
-                }
-
-                if (BeginSubMenu("Debug"))
-                {
-                    if (MenuItem("ImGUI Demo", isChecked: WindowManager.DemoWindowVisible))
-                        WindowManager.DemoWindowVisible = !WindowManager.DemoWindowVisible;
-
-                    if (MenuItem("ImGUI Metrics", isChecked: WindowManager.MetricsWindowVisible))
-                        WindowManager.MetricsWindowVisible = !WindowManager.MetricsWindowVisible;
-
-                    ImGui.EndMenu();
-                }
-
-                WindowManager.UtilitiesWindow.DrawMenuItemToggle();
-                WindowManager.GuidedFeatureTestsWindow.DrawMenuItemToggle();
-
-                ImGui.EndMenu();
-            }
-
             CustomComponents.SeparatorLine();
 
             WindowManager.SettingsWindow.DrawMenuItemToggle();
-            {
-                var hasSettings = ProjectView.Focused?.CompositionInstance?.Symbol.CompositionSettings is { Enabled: true };
-                var window = WindowManager.ProjectSettingsWindow;
-                if (MenuItem("Composition Settings", isChecked: hasSettings))
-                {
-                    window.Config.Visible = !window.Config.Visible;
-                }
-            }
 
             CustomComponents.SeparatorLine();
 
-            if (MenuItem("Exit", isEnabled: !T3Ui.IsCurrentlySaving))
+            if (MenuItem("Exit", UserActions.Exit.ListShortcuts(), isEnabled: !T3Ui.IsCurrentlySaving))
             {
                 T3Ui.ExitDialog.ShowNextFrame();
             }
@@ -455,46 +421,23 @@ internal static class AppMenuBar
         if (ImGui.BeginMenu("Edit"))
         {
             UserSettings.Config.ShowMainMenu = true;
-            if (MenuItem("Undo", "CTRL+Z", isEnabled: UndoRedoStack.CanUndo))
+            if (MenuItem("Undo", UserActions.Undo.ListShortcuts(), isEnabled: UndoRedoStack.CanUndo))
             {
                 UndoRedoStack.Undo();
             }
 
-            if (MenuItem("Redo", "CTRL+SHIFT+Z", isEnabled: UndoRedoStack.CanRedo))
+            if (MenuItem("Redo", UserActions.Redo.ListShortcuts(), isEnabled: UndoRedoStack.CanRedo))
             {
                 UndoRedoStack.Redo();
             }
 
-            CustomComponents.SeparatorLine();
+            if (ProjectView.Focused?.GraphView is MagGraphView { Context: not null } magGraphView)
+                GraphEditMenu.Draw(magGraphView.Context);
 
-            var sectionView = ProjectView.Focused;
-            var canAddSection = sectionView?.CompositionInstance != null && !T3Ui.IsCurrentlySaving;
-            if (MenuItem("Add Section", UserActions.AddSection.ListShortcuts(), isEnabled: canAddSection))
-            {
-                // Placed around the selection, or at the center of the graph view
-                var canvas = sectionView!.GraphView.Canvas;
-                var centerScreen = canvas.WindowPos + canvas.WindowSize / 2;
-                NodeActions.AddSection(sectionView.NodeSelection, canvas, sectionView.CompositionInstance!, centerScreen);
-                sectionView.GraphView.FlagStructureAsChanged();
-            }
-
-            CustomComponents.SeparatorLine();
-
-            if (BeginSubMenu("Bookmarks"))
-            {
-                GraphBookmarkNavigation.DrawBookmarksMenu();
-                ImGui.EndMenu();
-            }
-
-            CustomComponents.SeparatorLine();
-
-            var exportView = ProjectView.Focused;
-            var exportChildUis = exportView?.NodeSelection.GetSelectedChildUis().ToList();
-            var canExport = exportView?.CompositionInstance != null && exportChildUis is { Count: 1 };
-            if (MenuItem("Export as Executable", isEnabled: canExport))
-            {
-                PlayerExporter.ExportAndReport(exportView!.CompositionInstance!, exportChildUis![0]);
-            }
+            // The clip area only reflects the focused composition while the timeline is drawn.
+            var isTimelineVisible = UserSettings.Config.ShowTimeline || WindowManager.TimelineWindow.IsDetached;
+            if (isTimelineVisible && ProjectView.Focused is { CompositionInstance: { } composition } focusedView)
+                focusedView.TimeLineCanvas.ClipArea.OpClips.DrawEditMenuItems(composition);
 
             ImGui.EndMenu();
         }
@@ -508,7 +451,18 @@ internal static class AppMenuBar
             MenuItemToggle("Graph Title", ref UserSettings.Config.ShowTitleAndDescription);
             MenuItemToggle("Graph Minimap", ref UserSettings.Config.ShowMiniMap);
             MenuItemToggle("Graph Toolbar", ref UserSettings.Config.ShowToolbar);
-            MenuItemToggle("Timeline", ref UserSettings.Config.ShowTimeline);
+            // A detached timeline is shown or hidden with its window.
+            var timelineWindow = WindowManager.TimelineWindow;
+            if (MenuItem("Timeline", isChecked: UserSettings.Config.ShowTimeline, isEnabled: !timelineWindow.IsDetached))
+                UserSettings.Config.ShowTimeline = !UserSettings.Config.ShowTimeline;
+
+            if (MenuItem("Detach Timeline", isChecked: timelineWindow.IsDetached))
+            {
+                timelineWindow.Config.Visible = !timelineWindow.Config.Visible;
+                if (timelineWindow.Config.Visible)
+                    UserSettings.Config.ShowTimeline = true;
+            }
+
             if (MenuItem("Toggle All", UserActions.ToggleAllUiElements.ListShortcuts(), isEnabled: !T3Ui.IsCurrentlySaving))
             {
                 UiConfig.ToggleAllUiElements();
@@ -524,6 +478,14 @@ internal static class AppMenuBar
             if (MenuItem("Focus Mode", UserActions.ToggleFocusMode.ListShortcuts(), isChecked: LayoutHandling.FocusMode))
             {
                 UiConfig.ToggleFocusMode();
+            }
+
+            CustomComponents.SeparatorLine();
+
+            if (BeginSubMenu("Bookmarks", isEnabled: ProjectView.Focused != null))
+            {
+                GraphBookmarkNavigation.DrawBookmarksMenu();
+                ImGui.EndMenu();
             }
 
             ImGui.EndMenu();
@@ -587,6 +549,23 @@ internal static class AppMenuBar
 
             CustomComponents.SeparatorLine();
 
+            if (BeginSubMenu("Logs"))
+            {
+                ShowFolderMenu.DrawLogsContent();
+                ImGui.EndMenu();
+            }
+
+            DrawDevelopmentToolsMenu();
+
+            if (BeginSubMenu("Show Folder"))
+            {
+                ShowFolderMenu.DrawFoldersContent();
+                ImGui.EndMenu();
+            }
+
+            CustomComponents.SeparatorLine();
+
+            DrawThirdPartyLicensesItem();
             _licenseLink.DrawMenuItem();
 
             if (MenuItem("About TiXL"))
@@ -596,7 +575,98 @@ internal static class AppMenuBar
 
             ImGui.EndMenu();
         }
+
+        if (_projectViewToClose != null)
+        {
+            _projectViewToClose.Close();
+            _projectViewToClose = null;
+        }
     }
+
+    private static void DrawDevelopmentToolsMenu()
+    {
+        if (BeginSubMenu("Development Tools"))
+        {
+            if (MenuItem("Skill Map Editor"))
+                SkillMapEditor.ShowNextFrame();
+
+            if (MenuItem("Tour Point Editor"))
+                EditTourPointsPopup.ShowNextFrame();
+
+            CustomComponents.SeparatorLine();
+
+            if (MenuItem("Fix Asset Paths"))
+                ConformAssetPaths.ConformAllPaths();
+
+            if (MenuItem("Check Symbol Dependencies"))
+            {
+                SymbolAnalysis.LogInvalidSymbolDependencies();
+                SymbolAnalysis.LogInvalidAssetReference();
+            }
+
+            if (BeginSubMenu("Clear Shader Cache"))
+            {
+                if (MenuItem("Editor Only"))
+                    ShaderCompiler.DeleteShaderCache(all: false);
+
+                if (MenuItem("All Editor and Player Versions"))
+                    ShaderCompiler.DeleteShaderCache(all: true);
+
+                ImGui.EndMenu();
+            }
+
+            if (BeginSubMenu("Documentation"))
+            {
+                if (MenuItem("Export as WIKI"))
+                    ExportWikiDocumentation.ExportWiki();
+
+                if (MenuItem("Export to JSON"))
+                    ExportDocumentationStrings.ExportDocumentationAsJson();
+
+                if (MenuItem("Import from JSON"))
+                    ExportDocumentationStrings.ImportDocumentationAsJson();
+
+                ImGui.EndMenu();
+            }
+
+            if (BeginSubMenu("Debug"))
+            {
+                if (MenuItem("ImGUI Demo", isChecked: WindowManager.DemoWindowVisible))
+                    WindowManager.DemoWindowVisible = !WindowManager.DemoWindowVisible;
+
+                if (MenuItem("ImGUI Metrics", isChecked: WindowManager.MetricsWindowVisible))
+                    WindowManager.MetricsWindowVisible = !WindowManager.MetricsWindowVisible;
+
+                ImGui.EndMenu();
+            }
+
+            WindowManager.UtilitiesWindow.DrawMenuItemToggle();
+            WindowManager.GuidedFeatureTestsWindow.DrawMenuItemToggle();
+            WindowManager.BenchmarkWindow.DrawMenuItemToggle();
+            WindowManager.IconViewerWindow.DrawMenuItemToggle();
+
+            ImGui.EndMenu();
+        }
+    }
+
+    private static ProjectView? _projectViewToClose;
+
+    /// <summary>
+    /// Opens the notices file the release scripts write next to the editor. Development builds have none and
+    /// get the list the notices are made from instead.
+    /// </summary>
+    private static void DrawThirdPartyLicensesItem()
+    {
+        if (MenuItem("Third-Party Licenses"))
+        {
+            var noticesPath = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.txt");
+            CoreUi.Instance.OpenWithDefaultApplication(File.Exists(noticesPath) ? noticesPath : ThirdPartyListUrl);
+        }
+
+        CustomComponents.TooltipForLastItem("Licenses of the components TiXL includes");
+    }
+
+    private const string ThirdPartyListUrl = "https://github.com/tixl3d/tixl/blob/HEAD/Dependencies/third-party.json";
 
     private sealed class HelpLink(string title, string url, string toolTip = "")
     {

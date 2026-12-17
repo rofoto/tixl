@@ -1,7 +1,7 @@
 {
   "FormatVersion": 3,
   "Id": "f9fe78c5-43a6-48ae-8e8c-6cdbbc330dd1"/*RenderTarget*/,
-  "Description": "The primary method of rendering 3D data into a 2D image texture. You will need this for all post-processing image effects and many other applications.",
+  "Description": "Renders 3D content (meshes, points, lines, drawing commands) into a 2D texture.\n\nThis is the primary method of converting a 3D scene into an image, which is required for all image effects and many other applications. It also outputs a depth buffer for effects like [DepthOfField] or [ColorGradeDepth].\n\nAKA: render, framebuffer, rendertexture, rtt\n\nSee also: [UseTextureReference]",
   "SymbolTags": "1",
   "InputUis": [
     {
@@ -22,7 +22,15 @@
         "X": -100.96112,
         "Y": 167.75378
       },
-      "Description": "In combination with [UseRenderTarget] this can be used for feedback effects."
+      "Description": "Allows accessing the texture with [UseTextureReference] to implement feedback effects."
+    },
+    {
+      "InputId": "269ab682-769a-4c9e-acf5-5791ea4735f3"/*AttachBundle*/,
+      "Position": {
+        "X": -100.96112,
+        "Y": 227.75378
+      },
+      "Description": "Attaches depth, normal and velocity buffers and the rendered camera to the color image, so post effects like [ScreenSpaceLighting] find them without extra connections. [RenderScene] turns this on."
     },
     {
       "InputId": "3782e42e-6a36-4ba2-aaa2-3ee401a3cdf1"/*WithNormalBuffer*/,
@@ -45,7 +53,7 @@
         "X": -100.96112,
         "Y": 32.753784
       },
-      "Description": "You will need a depth buffer for all Z-Buffer sorting.\nCombining a depth buffer with MultiSampling requires internal downsampling: This basically means doubling the GPU memory consumption."
+      "Description": "A depth buffer is required for correct occlusion (Z-buffer sorting). Combining a depth buffer with multisampling requires internal downsampling, which roughly doubles GPU memory consumption."
     },
     {
       "InputId": "8bb4a4e5-0c88-4d99-a5b2-2c9e22bd301f"/*ClearColor*/,
@@ -69,7 +77,22 @@
         "X": -100.96112,
         "Y": 257.75378
       },
-      "Description": "Enables / Disables rendering. This can be very useful when connected to [Once] for caching the rendering after an initial update."
+      "Description": "Enables or disables rendering. Connect a [Once] to keep the image after an initial update."
+    },
+    {
+      "InputId": "db4ac4e3-2dd9-4f88-982b-a2e71dcb29f6"/*WithVelocityBuffer*/,
+      "Position": {
+        "X": -100.96112,
+        "Y": 182.75378
+      }
+    },
+    {
+      "InputId": "e63bb9fb-208b-49d4-8500-aed1f6a74e18"/*WithMaterialBuffer*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0
+      },
+      "Description": "Adds a base color and a material buffer (8 bit each) for post effects that reflect or relight the scene, written by PBR draws. Also enables the normal and velocity buffers."
     },
     {
       "InputId": "e882e0f0-03f9-46e6-ac7a-709e6fa66613"/*Multisampling*/,
@@ -117,6 +140,27 @@
       "Position": {
         "X": 29.03888,
         "Y": 52.753784
+      }
+    },
+    {
+      "OutputId": "1c9e78c4-af13-4688-ab51-50360d738f07"/*VelocityBuffer*/,
+      "Position": {
+        "X": 29.03888,
+        "Y": 152.75378
+      }
+    },
+    {
+      "OutputId": "6df4a69f-917a-4fcb-9fea-d40226b05192"/*BaseColorBuffer*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0
+      }
+    },
+    {
+      "OutputId": "e26a28c5-61bd-46d4-9b1b-41bdef8a6435"/*MaterialBuffer*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0
       }
     }
   ]

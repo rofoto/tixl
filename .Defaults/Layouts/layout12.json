@@ -1,0 +1,18 @@
+{
+  "WindowConfigs": [
+    {
+      "Title": "Output View##0",
+      "Visible": true
+    },
+    {
+      "Title": "Graph View##1",
+      "Visible": true
+    },
+    {
+      "Title": "Parameters##1",
+      "Visible": true
+    }
+  ],
+  "ImGuiSettings": "[Window][Graph View##1]\nPos=0,26\nSize=639,918\nCollapsed=0\nDockId=0x00000009,0\n\n[Window][Output View##0]\nPos=967,26\nSize=739,918\nCollapsed=0\nDockId=0x0000000F,0\n\n[Window][Parameters##1]\nPos=641,26\nSize=324,918\nCollapsed=0\nDockId=0x00000007,0\n\n[Docking][Data]\nDockSpace         ID=0x08BD597D Window=0x1BBC0F80 Pos=0,26 Size=1706,918 Split=X Selected=0x8995E68A\n  DockNode        ID=0x0000000B Parent=0x08BD597D SizeRef=179,1391 Split=Y Selected=0x42C24103\n    DockNode      ID=0x0000000D Parent=0x0000000B SizeRef=549,493 Selected=0xD41FC2E2\n    DockNode      ID=0x0000000E Parent=0x0000000B SizeRef=549,896 Selected=0x42C24103\n  DockNode        ID=0x0000000C Parent=0x08BD597D SizeRef=1739,1391 Split=X\n    DockNode      ID=0x00000003 Parent=0x0000000C SizeRef=965,1391 Split=X Selected=0x8995E68A\n      DockNode    ID=0x00000009 Parent=0x00000003 SizeRef=639,1031 CentralNode=1 HiddenTabBar=1 Selected=0x8995E68A\n      DockNode    ID=0x0000000A Parent=0x00000003 SizeRef=324,1031 Split=Y Selected=0x35577784\n        DockNode  ID=0x00000007 Parent=0x0000000A SizeRef=438,625 HiddenTabBar=1 Selected=0x35577784\n        DockNode  ID=0x00000008 Parent=0x0000000A SizeRef=438,404 Selected=0xB9CD16A2\n    DockNode      ID=0x00000004 Parent=0x0000000C SizeRef=739,1391 Split=Y Selected=0xC9567BC1\n      DockNode    ID=0x0000000F Parent=0x00000004 SizeRef=1038,259 HiddenTabBar=1 Selected=0xC9567BC1\n      DockNode    ID=0x00000010 Parent=0x00000004 SizeRef=1038,258 Selected=0x481AECB9",
+  "ImGuiVersion": "1.91.6"
+}

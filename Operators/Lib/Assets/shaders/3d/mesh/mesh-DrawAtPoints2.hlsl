@@ -3,6 +3,7 @@
 #include "shared/point-light.hlsl"
 #include "shared/pbr.hlsl"
 #include "shared/hash-functions.hlsl"
+#include "shared/velocity-functions.hlsl"
 
 cbuffer Transforms : register(b0)
 {
@@ -92,6 +93,23 @@ struct psInput
     float fog : VPOS;
     float3x3 tbnToWorld : TBASIS;
     float2 texCoord : TEXCOORD;
+    float4 clipPosition : CLIP_POSITION;
+    float4 previousClipPosition : PREVIOUS_CLIP_POSITION;
+};
+
+/** Last frame's transforms of this draw, for the velocity target. */
+cbuffer PreviousTransforms : register(b5)
+{
+    float4x4 PrevCameraToClipSpace;
+    float4x4 PrevClipSpaceToCamera;
+    float4x4 PrevWorldToCamera;
+    float4x4 PrevCameraToWorld;
+    float4x4 PrevWorldToClipSpace;
+    float4x4 PrevClipSpaceToWorld;
+    float4x4 PrevObjectToWorld;
+    float4x4 PrevWorldToObject;
+    float4x4 PrevObjectToCamera;
+    float4x4 PrevObjectToClipSpace;
 };
 
 sampler texSampler : register(s0);
@@ -112,6 +130,9 @@ Texture2D<float4> BRDFLookup : register(t8);
 Texture2D<float4> FxTexture : register(t9);
 Texture2D<float4> ColorOverW : register(t10);
 Texture2D<float4> SizeOverW : register(t11);
+
+/** The points one frame earlier, in the same order. Unbound or shorter, points fall back to their current position. */
+StructuredBuffer<Point> PreviousPoints : register(t12);
 
 
 inline float GetUFromMode(float mode, int id, float f, float4 scatter, float w, float fog)
@@ -140,7 +161,7 @@ inline float GetUFromMode(float mode, int id, float f, float4 scatter, float w, 
     }
 }
 
-#define LimitScale(s)  ((s) > 1 ? s: 1/(2-(s)))
+#define LimitScale(s)  select((s) > 1, (s), 1/(2-(s)))
 
 
 psInput vsMain(uint id : SV_VertexID)
@@ -243,12 +264,32 @@ psInput vsMain(uint id : SV_VertexID)
 
 
     float4x4 orientationMatrix = transpose(qToMatrix(normalize(pRotation)));
+    float3 vertexAroundPoint = vInObject.xyz;
     
     vInObject = mul(float4(vInObject.xyz, 1), orientationMatrix);
     vInObject += float4(pPosition.xyz, 0);
 
     float4 posInClipSpace = mul(vInObject, ObjectToClipSpace);
     output.pixelPosition = posInClipSpace;
+    output.clipPosition = posInClipSpace;
+
+    // An unbound or shorter buffer reads zeros; a zero rotation marks such a point.
+    uint previousCount, previousStride;
+    PreviousPoints.GetDimensions(previousCount, previousStride);
+    Point previousPoint = _p;
+    if ((uint)pointId < previousCount)
+    {
+        Point candidate = PreviousPoints[pointId];
+        if (dot(candidate.Rotation, candidate.Rotation) > 1e-6)
+            previousPoint = candidate;
+    }
+
+    // The same vertex placed at last frame's point: the mesh moves and turns with it.
+    float4x4 previousOrientationMatrix = transpose(qToMatrix(normalize(previousPoint.Rotation)));
+    float4 previousVInObject = mul(float4(vertexAroundPoint, 1), previousOrientationMatrix) + float4(previousPoint.Position, 0);
+    output.previousClipPosition = PreviousClipUnlessJumped(mul(previousVInObject, PrevObjectToClipSpace),
+                                                           mul(pPosition, ObjectToClipSpace),
+                                                           mul(float4(previousPoint.Position, 1), PrevObjectToClipSpace));
 
     float2 uv = vertex.TexCoord;
     output.texCoord = float2(uv.x, 1 - uv.y);
@@ -263,7 +304,7 @@ psInput vsMain(uint id : SV_VertexID)
         normalize(TBN._m10_m11_m12),
         normalize(TBN._m20_m21_m22));
 
-    output.worldPosition = mul(vInObject, ObjectToWorld);
+    output.worldPosition = mul(vInObject, ObjectToWorld).xyz;
 
     // Fog
     if (FogDistance > 0)
@@ -276,7 +317,14 @@ psInput vsMain(uint id : SV_VertexID)
     return output;
 }
 
-float4 psMain(psInput pin) : SV_TARGET
+struct psOutput
+{
+    float4 Color : SV_Target0;
+    float4 Normal : SV_Target1;
+    float4 Velocity : SV_Target2;
+};
+
+psOutput psMain(psInput pin, bool isFrontFace : SV_IsFrontFace)
 {
     // Sample input textures to get shading model params.
     float4 albedo = BaseColorMap.Sample(texSampler, pin.texCoord) * pin.color;
@@ -290,7 +338,7 @@ float4 psMain(psInput pin) : SV_TARGET
     float occlusion = roughnessMetallicOcclusion.z;
 
     // Outgoing light direction (vector from world-space fragment position to the "eye").
-    float3 eyePosition = mul(float4(0, 0, 0, 1), CameraToWorld);
+    float3 eyePosition = mul(float4(0, 0, 0, 1), CameraToWorld).xyz;
     float3 Lo = normalize(eyePosition - pin.worldPosition);
 
     // Get current fragment's normal and transform to world space.
@@ -299,6 +347,10 @@ float4 psMain(psInput pin) : SV_TARGET
     // return float4(pin.tbnToWorld[0],1);
     N = normalize(mul(N, pin.tbnToWorld));
 
+    // Back faces of geometry drawn without culling need the normal facing the viewer.
+    if (!isFrontFace)
+        N = -N;
+
     // Angle between surface normal and outgoing light direction.
     float cosLo = max(0.0, dot(N, Lo));
 
@@ -306,7 +358,7 @@ float4 psMain(psInput pin) : SV_TARGET
     float3 Lr = 2.0 * cosLo * N - Lo;
 
     // Fresnel reflectance at normal incidence (for metals use albedo color).
-    float3 F0 = lerp(Fdielectric, albedo, metalness);
+    float3 F0 = lerp(Fdielectric, albedo, metalness).xyz;
 
     // Direct lighting calculation for analytical lights.
     // Direct lighting calculation for analytical lights.
@@ -316,7 +368,7 @@ float4 psMain(psInput pin) : SV_TARGET
         float3 Li = Lights[i].position - pin.worldPosition; //- Lights[i].direction;
         float distance = length(Li);
         float intensity = Lights[i].intensity / (pow(distance/Lights[i].range, Lights[i].decay) + 1);
-        float3 Lradiance = Lights[i].color * intensity; // Lights[i].radiance;
+        float3 Lradiance = (Lights[i].color * intensity).xyz; // Lights[i].radiance;
 
         // Half-vector between Li and Lo.
         float3 Lh = normalize(Li + Lo);
@@ -397,5 +449,9 @@ float4 psMain(psInput pin) : SV_TARGET
     litColor.rgb = lerp(litColor.rgb, FogColor.rgb, pin.fog);
     litColor += float4(EmissiveColorMap.Sample(texSampler, pin.texCoord).rgb * EmissiveColor.rgb, 0);
     litColor.a *= albedo.a;
-    return litColor;
+    psOutput output;
+    output.Color = litColor;
+    output.Normal = float4(N, 1);
+    output.Velocity = EncodeVelocity(pin.clipPosition, pin.previousClipPosition, CameraToClipSpace, PrevCameraToClipSpace);
+    return output;
 }

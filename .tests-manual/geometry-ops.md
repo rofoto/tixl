@@ -88,6 +88,10 @@ Feed the beveled cube into a `[VoronoiFracture]`, its `Points` from a
   a dash in every row of the parts table's open-edges column; the volume equals
   the beveled cube's. This holds up to hundreds of seeds.
 - Changing the scatter `Seed` produces a different, deterministic fracture.
+- Degenerate chunks are dropped: no part has fewer than four points or zero volume, so the old flat triangle chunks are
+  gone.
+- A chunk at a zero-width hole bridge of the input can stay open at that corner (a non-planar four-edge loop) instead of
+  being closed with a folded patch; all other chunks stay closed.
 - With many seeds (hundreds) and a large Distance, fully interior fragments
   (all faces cut, no original surface) are present in the exploded cloud — the
   solid's inside is not hollow.
@@ -96,11 +100,28 @@ Feed the beveled cube into a `[VoronoiFracture]`, its `Points` from a
   `FillInterior` reproduces the old dark gaps (expected for that setting, which
   exists for open or non-manifold meshes).
 
+## Step: Toggling interior cells and preserving openings
+
+**Action:**
+Use a closed cube extending from -1 to 1 on each axis with seven seed points: the center and one at each of ±0.5 on X, Y and Z.
+Feed it into [VoronoiFracture] with **Async** disabled, then toggle **FillInterior** and inspect the output parts.
+
+**Expected:**
+- With **FillInterior** enabled, seven fragments are present, including the center cell.
+- With **FillInterior** disabled, six fragments remain and the center cell is absent.
+
+**Action:**
+Remove the cube's top face and use two seed points at (-0.5, 0, 0) and (0.5, 0, 0).
+Toggle **FillInterior** again and inspect the pieces' open edges.
+
+**Expected:**
+- Both settings preserve the top openings; enabling **FillInterior** does not seal the input's missing face.
+
 ## Step: Fracturing a concave shape
 
 **Action:**
 Feed a concave solid into `[VoronoiFracture]` instead of the cube: either
-`[TextToCurves]` -> `[CurvesToGeometry]` (text `Xg8`, Depth 0.2) or
+`[StringToCurves]` -> `[ExtrudeCurves]` (text `Xg8`, Depth 0.2) or
 `Lib:meshes/ring-bevelled.obj` via `[LoadObjGeometry]`. Scatter 10 to 40 seeds
 across it and pin the fracture's output.
 
@@ -109,12 +130,15 @@ across it and pin the fracture's output.
   input (a plane cuts such a shape in several separate loops, and each has to
   become its own cap).
 - No chunk shows a huge flat face spanning the whole model.
+- No chunk reaches outside the input's silhouette. In a front view, turning on the
+  geometry view's wireframe must show every cut face inside the outline, with no
+  triangles bridging the empty space between letters.
 - Isolating single chunks with `[FilterGeoPartsByIndex]` shows closed pieces.
 
 ## Step: Sweeping the seed orientation
 
 **Action:**
-Feed `[VoronoiFracture]` (input: `[TextToCurves]` text `X` -> `[CurvesToGeometry]`)
+Feed `[VoronoiFracture]` (input: `[StringToCurves]` text `X` -> `[ExtrudeCurves]`)
 with 100 seeds from `[RadialCPoints]`, radius 1, and animate the `Axis` with a
 `[PerlinNoise]` so the ring of seeds tumbles through the glyph.
 
@@ -180,7 +204,7 @@ Select (or pin) the `[VoronoiFracture]` itself, then the `[BevelGeometry]`.
 **Action:**
 Feed the `[VoronoiFracture]` into a `[GeometryToMeshChunks]`. Connect its `Buffers`
 to `Mesh`, `GPoints` to `GPoints` and `ChunkIndices` to `ChunkIndices` of a
-`[DrawMeshChunksAtPoints]`; pin that op. Then insert a `[TransformPoints]`
+`[DrawMeshChunks]`; pin that op. Then insert a `[TransformPoints]`
 between `GPoints` and the draw op and raise its `Scale` to ~1.8.
 
 **Expected:**
@@ -192,8 +216,10 @@ between `GPoints` and the draw op and raise its `Scale` to ~1.8.
 - With a `[ColorFacesFromAttribute]` upstream, every chunk keeps its color in
   the chunk draw (vertex colors are used, multiplied with the point color).
 - Dragging the `[TransformPoints]` scale is as smooth as `[DrawMesh]`; changing
-  the seed count re-fits the draw table without a visible hitch.
-- Routing `Points` through `[TransformCPoints]` and `[ListToBuffer]` instead of
+  the seed count re-fits the draw without a visible hitch.
+- Changing the `[ScatterPointsInVolume]` Seed (same seed count) redraws every
+  chunk as a closed piece; no torn slivers from the previous fracture remain.
+- Routing `Points` through `[TransformCPoints]` and `[UploadToGpu]` instead of
   `GPoints` through `[TransformPoints]` gives the same picture for the same
   Scale and Rotation values.
 
@@ -300,13 +326,30 @@ Insert a `[TriangulateGeometry]` directly after `[CubeGeometry]`.
 **Expected:**
 - The rendered result is visually unchanged — triangulating before beveling adds
   no visible seams (flat edges between coplanar triangles produce no bevels).
+- Mode is a dropdown with `Delaunay` (default) and `Fan`; on the cube's convex
+  quads both give the same two triangles per face, so nothing changes.
+
+## Step: Concave caps triangulated
+
+**Action:**
+Connect `[StringToCurves]` (text `O`) -> `[MergeCurves]` -> `[Extrude]` ->
+`[TriangulateGeometry]` -> `[GeometryToMesh]` -> `[DrawMesh]` and look at the
+output. Then set Mode of `[TriangulateGeometry]` to `Fan`.
+
+**Expected:**
+- With Mode `Delaunay` the caps render filled and flat, including the hole, with
+  no dark slivers or faces folded across the outline or the hole.
+- With Mode `Fan` the cap folds over itself and shows dark slivers, and the hole
+  may be partly covered.
+- The Stats of `[TriangulateGeometry]` show one primitive per triangle and the
+  IsSide primitive attribute has one value per triangle.
 
 ## Step: Text as lines
 
 **Action:**
-In a new graph add `[TextToCurves]` (default text "TiXL", font
+In a new graph add `[StringToCurves]` (default text "TiXL", font
 `Lib:fonts/Inter-Variable.ttf`), connect it to `[CurvesToPoints]`, then
-`[ListToBuffer]` and `[DrawLines]`.
+`[DrawLines]`.
 
 **Expected:**
 - The word renders as outlines, one closed loop per contour (the i-dot and the
@@ -317,10 +360,42 @@ In a new graph add `[TextToCurves]` (default text "TiXL", font
 - Picking a different font file in the `Path` asset picker (Font asset type,
   `fonts` subfolder) swaps the outlines.
 
+## Step: Text spacing, position and point orientation
+
+**Action:**
+In the text-as-lines graph set `LetterSpacing` to 0.2, then toggle `Alignment`
+between Left, Center and Right. Drag the move gizmo of `[StringToCurves]` in the
+output. Then insert `[DrawPoints]` or oriented sprites after `[CurvesToPoints]`
+(or check the point rotations in the list view of `[CurvesToCPoints]`).
+
+**Expected:**
+- The letters spread evenly; with Center and Right the lines stay centered and
+  right-aligned. Negative values tighten the text.
+- The gizmo moves the whole text block and writes to `Position`.
+- Every point's Z axis faces away from the letter's ink: outward on outlines,
+  into the hole on the counters of "o", "a" and "e".
+
+## Step: Offsetting outlines
+
+**Action:**
+Insert `[OffsetCurves]` between `[StringToCurves]` and `[CurvesToPoints]`. Sweep
+`Offset` from -0.03 to 0.05 and switch `Join` between Miter, Round and Bevel.
+Then feed the offset curves into `[ExtrudeCurves]` instead.
+
+**Expected:**
+- Positive values grow every letter and shrink its holes; negative values thin
+  them. Corners of T, X and L stay sharp and closed with Miter, round with Round
+  and cut flat with Bevel.
+- Lowering `MiterLimit` towards 1 turns the sharpest miters (the tip of A) into
+  bevels.
+- The filled `[ExtrudeCurves]` result has no gaps at corners.
+- Very large negative offsets can fold thin strokes into small loops; this is a
+  known limit.
+
 ## Step: Text as solid mesh
 
 **Action:**
-Replace `[CurvesToPoints]` and the line ops with `[CurvesToGeometry]` ->
+Replace `[CurvesToPoints]` and the line ops with `[ExtrudeCurves]` ->
 `[GeometryToMesh]` -> `[DrawMesh]`. Set `Text` to `TiXL Xg8&@`.
 
 **Expected:**
@@ -341,4 +416,281 @@ Replace `[CurvesToPoints]` and the line ops with `[CurvesToGeometry]` ->
 - `EvenOdd` turns the X's overlap into a hole; front/back/side flags remove the
   respective faces.
 - `[ColorFacesFromAttribute]` with the part-index option colors each letter
-  differently; the `IsSide` face attribute separates walls from caps.
+  differently; the `IsSide` primitive attribute separates walls from caps.
+
+## Step: Set an attribute per letter
+
+**Action:**
+Connect [StringToCurves] (text `TiXL`) -> [CustomGeometryAttribute] (Domain Parts, Name `W`, Code
+`return i == 1 ? 1f : 0f;`) -> [TransformGeometry] (Translation Y 0.1, Selection `W`), and look at the Output Window.
+
+**Expected:**
+- Only the `i` moves up; the other letters stay.
+- In the Table of [CustomGeometryAttribute]'s output, **Parts** shows a `W` column with 1 for the `i` and 0 elsewhere.
+- A typo in Code gives the Code field an error border with the snippet's line and error below it; the last working values stay.
+
+## Step: Color letters from an attribute
+
+**Action:**
+Connect [StringToCurves] (text `TiXL`) -> [CustomGeometryAttribute] (Domain Parts, Name `W`, Code
+`return i * 0.25f;`) -> [ColorGeometry] (Domain Parts, Attribute `W`, Mapping FromStart, a black-to-white gradient)
+-> [CurvesToCPoints] (Sampling Points), and look at the Output Window.
+
+**Expected:**
+- The four letters get four grey levels, from black for the `T` to light grey for the `L`.
+- Switching Domain to Points and Input Mode to Index gives a ramp along all points; Random gives noise that changes with Seed.
+- With an empty or misspelled Attribute the colors stay unchanged and the op shows a warning.
+- An upstream [SelectGeometry] (Every 2) recolors only every second point.
+
+## Step: Subdivide a cube
+
+**Action:**
+Connect [CubeGeometry] -> [SubdivideGeometry] and look at the Output Window, Stats tab.
+
+**Expected:**
+- Smoothness 0 with 1 iteration gives 26 points and 24 quads; the volume stays 1 and the cube looks unchanged.
+- Smoothness 1 gives a rounded shape (volume about 0.42) that shrinks with more iterations; Boundary edges stays 0 and the shading is smooth. 0.5 lies in between.
+- Insert [SelectGeometry] (Domain Points, Count 3) before it and set SmoothnessAttribute to `Selection`: only the region around those points rounds off.
+- With [StringToCurves] as input the curves pass through unchanged.
+
+## Step: See and limit a face selection
+
+**Action:**
+Connect [CubeGeometry] -> [SubdivideGeometry] (Linear) -> [SelectGeometry] (Domain Primitives, Every 5) ->
+[TransformGeometry] (Translation Y 0.2), select [SelectGeometry] and look at the Output Window.
+
+**Expected:**
+- The selected faces are outlined in white with their corners as dots; edges hidden behind the cube are faint.
+- Count 2 keeps only two faces from Offset; animating Offset moves them around the cube.
+- On [TransformGeometry], Selection shows `<Auto: Selection>`. Typing opens a list with `<Auto>`, `<All>` and the float attributes; `<All>` moves the whole cube.
+
+## Step: Read attributes in a snippet
+
+**Action:**
+Connect [CubeGeometry] -> [CustomGeometryAttribute] (Domain Points, Name `W`, Code `return p.Y;`) ->
+[SelectGeometry] (Mode Custom) -> [TransformGeometry] (Translation Y 0.2).
+
+**Expected:**
+- Code `return @W > 0;` moves the top four corners.
+- Domain Primitives with `return @W > 0.4f;` selects only the top face; Domain Vertices with `return @Normal.Y > 0.5f;` too.
+- `return @Nope > 0;` moves nothing and the op warns that the attribute is missing.
+- Add a [CustomGeometryAttribute] (Domain Primitives, Name `FN`, Type Vector3, Code `return Vector3.Normalize(@Normal);`)
+  after the cube. Below its Code field a dimmed note says `@Normal averaged from vertices`.
+- [SelectGeometry] (Domain Primitives) with `return @FN.Y > 0.9f;` moves only the top face.
+
+## Step: Sample a field into an attribute
+
+**Action:**
+Connect [CubeGeometry] -> [SubdivideGeometry] (Smoothness 0, Iterations 3) -> [AttributeFromField] (Domain Points,
+Name `N`, Field from a [NoiseField]) -> [ColorGeometry] (Attribute `N`) and look at the Output Window.
+
+**Expected:**
+- The cube shows the noise as a gradient; changing the noise changes the colors.
+- Without a connected Field the op warns and passes the geometry through.
+
+## Step: Flat text and a depth wave
+
+**Action:**
+Connect [StringToCurves] (text `TiXL`) directly to [GeometryToMesh] -> [DrawMesh].
+
+**Expected:**
+- The letters render flat and filled, holes included; turning FillCurves off on [GeometryToMesh] hides them and the op
+  warns that there is nothing to draw.
+- [StringToCurves] -> [FillCurves] -> [GeometryToMesh] looks the same; the Stats of [FillCurves] show polygons, one part
+  per letter.
+- Insert [CustomGeometryAttribute] (Domain Parts, Name `Depth`, Code `return 0.5f + 0.5f * Sin(i * 0.8f + A);`) and
+  [ExtrudeCurves] (DepthAttribute `Depth`) before [GeometryToMesh]: each letter gets its own depth; animating A moves
+  the wave. A misspelled DepthAttribute warns and extrudes all letters equally.
+- With KeepCurves on [ExtrudeCurves], the front caps don't flicker: [GeometryToMesh] doesn't fill the kept curves again.
+
+## Step: Segmented cube and curves through mesh ops
+
+**Action:**
+Set Segments of [CubeGeometry] to 2, 1, 3 and look at the Stats. Then connect [ExtrudeCurves] (KeepCurves on) to
+[BevelGeometry], [TriangulateGeometry], [SeparateLooseParts] and [VoronoiFracture] in turn.
+
+**Expected:**
+- The cube has 24 points and 22 quads, Boundary edges 0 and volume 1; 1, 1, 1 gives the plain cube.
+- Each op's output still contains the letter outlines as curves (Stats, Table Primitives), after all parts.
+- After [TriangulateGeometry], the IsSide primitive attribute has one value per triangle.
+
+## Step: Adaptive subdivision
+
+**Action:**
+Connect [CubeGeometry] -> [SelectGeometry] (Domain Primitives, Offset 4, Count 1) -> [SubdivideGeometry]
+(Smoothness 0, Iterations 3, LevelAttribute `Selection`) and look at the Output Window, Stats tab.
+
+**Expected:**
+- Only the top face is refined: 69 polygons (64 + 5), Boundary edges 0, volume 1.
+- Smoothness 1 rounds the top while the border to the other faces stays closed (Boundary edges 0).
+- With [GeometryToMesh] -> [DrawMesh] after it, the cube's edges stay hard (SmoothAngle 60); SmoothAngle 180 blends
+  the shading across them.
+- A [SelectGeometry] Custom snippet `return i == 4 ? 0.5f : 0f;` with Iterations 4 refines the top face twice (21 polygons).
+- With LevelAttribute empty, a [CubeGeometry] of Size 4, 1, 1 and MaxEdgeLength 0.6 gives far fewer faces than
+  without MaxEdgeLength, with the long sides refined more than the ends.
+
+## Step: Merge overlapping curves
+
+**Action:**
+Connect [StringToCurves] (text `TiXL`) -> [MergeCurves] -> [ExtrudeCurves] and look at the Stats of each.
+
+**Expected:**
+- Without overlaps, [MergeCurves] keeps 5 curves in 4 parts; the dot of the `i` stays in the `i`'s part.
+- With LetterSpacing -0.2 on [StringToCurves], the letters merge into one outline in one part, and the extrusion is
+  closed (Boundary edges 0) without walls inside the overlaps.
+- Xor turns overlaps into holes; Intersect keeps only the overlapping areas.
+- A [CubeGeometry] as input passes through with the warning that there are no closed curves.
+
+## Step: Simple extrude without triangulation
+
+**Action:**
+Connect two overlapping `[NGonCurves]` through `[CombineGeometry]` -> `[MergeCurves]`, insert `[Extrude]` and look at
+its Stats. Compare the same input through `[ExtrudeCurves]`. Then switch `Front`, `Back` and `Sides` off one at a time
+and set `Depth` to 0.
+
+**Expected:**
+- `[Extrude]` outputs 2 cap polygons plus one quad per outline segment (12 polygons for a 10-point outline); no
+  triangles.
+- Boundary edges 0, non-manifold edges 0, and Volume = outline area × Depth; the solid runs from Z 0 to −Depth.
+- Caps stay single N-gons and walls stay quads, so a `[BevelGeometry]` after it bevels whole edges instead of triangle
+  edges.
+- `Front`, `Back` and `Sides` off remove the respective faces; `Depth` 0 gives the flat caps only; a `[CubeGeometry]`
+  as input reports “No closed curves to extrude.”
+- A glyph with a hole (`o`) renders with a real through-hole: the hole contour is spliced into the outline, so the cap
+  stays one N-gon. The stats stay watertight (0 boundary and 0 non-manifold edges) and Volume is that of the ring; the
+  two bridge slits show as thin seams on the caps. An `8` has two holes. `[ExtrudeCurves]` gives the same holes without
+  the slits.
+- The two bridge edges per hole carry the `IsBridge` edge attribute and no walls are built there; a shape without
+  holes has no `IsBridge` attribute and 0 boundary edges.
+- Set `Segments` to 3 and `GainAndBias` to 0.2 / 0.8: each wall quad is split into three rings along Z, and the two
+  intermediate rings sit near the back cap instead of evenly spaced. Polygon count grows by two per wall and Volume
+  stays the same. Caps stay N-gons so they can be beveled or inset; on a holed shape the keyhole bridge slit shows as
+  open edges with more than one segment. Back at 1 / 0.5 / 0.5 the output matches the unsegmented version.
+- The bridge slits stay a modeling artifact of `[Extrude]`; `[VoronoiFracture]` resolves them into real holes (one per
+  spliced hole) before clipping, so cells at a hole bridge no longer inherit the slit.
+- A concave outline renders without folds: `[GeometryToMesh]` triangulates concave N-gons with a constrained Delaunay
+  triangulation instead of a fan, so a cap like the merged outline keeps its notch. `[TriangulateGeometry]` with its
+  default Mode `Delaunay` gives the same result when inserted before `[GeometryToMesh]`; Mode `Fan` folds there.
+
+## Step: Weld duplicated points
+
+**Action:**
+Load an .obj whose positions are listed once per face, e.g. one exported by [WriteObj] after [GeometryToMesh], with
+[LoadObjGeometry] -> [MergeVertices] (Tolerance 0.0001), and look at the Stats of each.
+
+**Expected:**
+- [LoadObjGeometry] has one point per `v` line and many more vertices; its Boundary edges show that no faces share
+  edges.
+- After [MergeVertices], Points drops to the number of unique positions, Vertices stays the same, and Boundary edges
+  shrink because the faces now share edges through the welded points. The status reports how many points were merged.
+- With the output of [FillCurves] as input, the status says no points to merge: the fill already shares its points.
+- A Tolerance larger than the spacing of the mesh collapses thin faces; 0 merges only exactly coincident points.
+- With multiple parts the vertices are welded within each part only: `[VoronoiFracture]` -> `[MergeVertices]` keeps the
+  part count and does not raise Non-manifold edges, because the chunks share the coincident positions along their cut
+  boundaries but not their points. Turning Keep Parts Separate off welds those shared positions too, dropping the point
+  count and raising Non-manifold edges at the fused boundaries.
+
+## Step: Merge duplicate mesh vertices
+
+**Action:**
+Connect [StringToCurves] (text `TiXL`) -> [FillCurves] -> [GeometryToMesh] -> [WriteObj], export once with Merge
+Duplicate Vertices off and once with it on, and count the `v` lines of both files.
+
+**Expected:**
+- With the option off, the export has one vertex per face corner, several times the Points count of [FillCurves].
+- With it on, the exported vertex count equals the Points count of [FillCurves]; the faces, UVs and normals are
+  unchanged and the render looks the same.
+- Corners whose position, normal, UVs or color differ, e.g. at a UV seam, stay separate vertices.
+- `[VoronoiFracture]` -> `[GeometryToMesh]` -> `[WriteObj]` writes one `o part_NNN` and `g part_NNN` per chunk and one
+  position per unique corner position *within* that chunk. Blender imports the chunks as separate objects; they are
+  welded inside each object and no position is shared between objects, so joining and separating by loose parts
+  reproduces the same chunks.
+
+## Step: Lattice caps
+
+**Action:**
+Connect [StringToCurves] (text `TiXL`) -> [ExtrudeCurves] (Lattice 0.05) -> [SubdivideGeometry] (Smoothness 1,
+Iterations 2) -> [GeometryToMesh] -> [DrawMesh], and compare with Lattice 0.
+
+**Expected:**
+- With Lattice, the front and back caps are a grid of squares with small pieces along the outline; without it, long
+  thin triangles span the letters. The subdivided result shows no streaks across the caps.
+- The Stats of [ExtrudeCurves] and [SubdivideGeometry] show Boundary edges 0; the volume of [ExtrudeCurves] is the
+  same with and without Lattice.
+- With a Bevel, or a Lattice so small that it needs more than 40000 cells, the op warns and builds the plain caps.
+- [FillCurves] with Lattice gives the same grid as a flat surface.
+
+## Step: Inset the filled outline
+
+**Action:**
+Connect [StringToCurves] (text `TiXL\naeBC`) -> [SubdivideCurves] (MaxEdgeLength 0.05) -> [FillCurves] (Inset 0.02)
+-> [GeometryToMesh] -> [DrawMesh] and look at the Stats of [FillCurves].
+
+**Expected:**
+- A ring of quads runs along every outline, with the fill inside it; the outer bounds and the silhouette don't change.
+- The Stats show no non-manifold edges; boundary edges are the outline edges, plus a few where a tiny counter collapses.
+- Set Lattice 0.05: the cap inside the ring becomes a grid, but the ring stays one quad per outline edge: the cap's
+  border cells snap to the nearest inset point instead of adding points on the ring. No non-manifold edges appear.
+  Without the ring, the letters show long triangles from the outline.
+- Set Inset 0.5 on letters with a thin stem: the op warns that the inset was limited, and the rings stop before
+  opposite outlines overlap.
+- Weight still offsets the whole letter first; the ring is built inside the offset outline.
+- Add [ColorFacesFromAttribute] (Attribute `IsInset`, Colors white and blue): the ring faces become blue and the cap
+  stays white; with Inset 0 every face stays white.
+- With Lazenby Computer Liquid and text `Cc`, both letters get a complete inset ring: hairline edges in the outlines
+  are welded before insetting.
+
+## Step: Constrained Delaunay caps
+
+**Action:**
+Connect [StringToCurves] (text `aeBC`) -> [SubdivideCurves] (MaxEdgeLength 0.05) -> [FillCurves] -> [GeometryToMesh]
+-> [DrawMesh]. Toggle ConstrainedDelaunay and compare, also with Inset and Lattice on.
+
+**Expected:**
+- With ConstrainedDelaunay on, the caps show fewer and less extreme long thin triangles than the default fill; holes
+  stay open and the Stats keep the same area.
+- Turning it off restores the default fill. With Lattice and ConstrainedDelaunay on, the cap keeps the lattice's point
+  density but is triangulated into better-shaped triangles instead of quads; with Lattice alone it stays a grid of
+  quads. With Inset the cap still meets the ring without gaps or non-manifold edges. Where the inset rings cross, the
+  op warns and falls back to the regular cap (the lattice grid if it is on, otherwise the default fill).
+- On very thin stems some slivers can remain because the outline points are fixed; the op does not warn.
+
+## Step: Polygon edges as lines
+
+**Action:**
+Connect [CubeGeometry] -> [CurvesToPoints] -> [DrawLines] and set PolygonEdges.
+
+**Expected:**
+- None draws nothing (no curves), All and Sharp draw the 12 cube edges.
+- After [SubdivideGeometry] (Smoothness 0, Iterations 2), All draws the whole grid, Sharp still only the cube's edges.
+- On [ExtrudeCurves] of a text, Sharp outlines the letters on both caps and the corners of the walls, without lines
+  across the caps, also with Lattice.
+
+## Step: Filter by a selection
+
+**Action:**
+Connect [CubeGeometry] -> [SelectGeometry] -> [FilterGeometry] and look at the Stats of [FilterGeometry].
+
+**Expected:**
+- [SelectGeometry] Domain Points, Count 2: 2 points and no primitives remain (loose points).
+- Domain Primitives, Offset 4, Count 1: the top face with its 4 points remains; Invert keeps the other 5 faces.
+- A misspelled Attribute warns and passes the geometry through.
+
+## Step: Attributes survive rebuilding ops
+
+**Action:**
+Connect [NGonCurves] -> [SelectGeometry] (Set, Attribute `MyValue`, Domain Points, Count 3) -> [MergeCurves] and open
+the geometry table view of [MergeCurves]. Then put [SelectGeometry] in front of [Extrude], [SliceGeometryToCurves],
+[BevelGeometry] and [VoronoiFracture] (on a [CubeGeometry] for the polygon ops) and compare their tables.
+
+**Expected:**
+- [MergeCurves] keeps `MyValue` on the points: 1 on the selected corners, 0 on the others. Where two overlapping
+  shapes cross, the new point blends both curves' values.
+- [Extrude] has `MyValue` on the front and back ring points; every cap and wall face keeps the curve's primitive
+  attributes.
+- [SliceGeometryToCurves] interpolates point and vertex attributes onto the cut points, and each curve keeps the
+  primitive attributes of the face it starts on.
+- [BevelGeometry]: all points around a beveled corner carry that corner's value; inset faces keep their face's
+  primitive attributes.
+- [VoronoiFracture]: surface points interpolate the source values, surface faces keep their primitive attributes, and
+  cut faces and points inside the solid are 0.

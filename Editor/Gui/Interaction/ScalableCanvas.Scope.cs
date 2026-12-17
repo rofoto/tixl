@@ -38,9 +38,11 @@ public partial class ScalableCanvas
         ScaleTarget = Vector2.One;
     }
 
-    internal void FitAreaOnCanvas(ImRect areaOnCanvas, bool flipY = false)
+    /// <param name="reservedTopFraction">Fraction of the window height kept free at the top, so the area
+    /// is fitted into the remaining lower part (e.g. below an overlay panel).</param>
+    internal void FitAreaOnCanvas(ImRect areaOnCanvas, bool flipY = false, float reservedTopFraction = 0)
     {
-        var scope = GetScopeForCanvasArea(areaOnCanvas, flipY);
+        var scope = GetScopeForCanvasArea(areaOnCanvas, flipY, reservedTopFraction);
         ScaleTarget = scope.Scale;
         ScrollTarget = scope.Scroll;
     }
@@ -159,11 +161,64 @@ public partial class ScalableCanvas
         ScrollTarget += shift;
     }
 
+    /** Whether the area, padded by <paramref name="screenPadding"/> px, lies inside the view the canvas is heading to. */
+    internal bool IsAreaVisible(ImRect areaOnCanvas, float screenPadding = 0)
+    {
+        var padding = new Vector2(screenPadding) / ScaleTarget;
+        var visibleMin = ScrollTarget + padding;
+        var visibleMax = ScrollTarget + WindowSize / ScaleTarget - padding;
+        return areaOnCanvas.Min.X >= visibleMin.X && areaOnCanvas.Min.Y >= visibleMin.Y
+               && areaOnCanvas.Max.X <= visibleMax.X && areaOnCanvas.Max.Y <= visibleMax.Y;
+    }
+
+    /// <summary>
+    /// Brings <paramref name="target"/> into view and keeps <paramref name="anchor"/> visible as well, zooming out only
+    /// as far as both need. Returns false and leaves the view unchanged if that needs a zoom below <paramref name="minScale"/>.
+    /// </summary>
+    internal bool TryRevealKeepingAnchor(ImRect anchor, ImRect target, float screenPadding, float minScale)
+    {
+        var both = anchor;
+        both.Add(target);
+
+        var availableSize = WindowSize - new Vector2(screenPadding * 2);
+        if (availableSize.X <= 0 || availableSize.Y <= 0)
+            return false;
+
+        var bothSize = both.GetSize();
+        var fittingScale = MathF.Min(availableSize.X / MathF.Max(bothSize.X, 1), availableSize.Y / MathF.Max(bothSize.Y, 1));
+        var newScale = MathF.Min(ScaleTarget.X, fittingScale);
+        if (newScale < minScale)
+            return false;
+
+        // Zoom around the view's center first, so the scroll that follows is as short as possible.
+        var viewCenter = ScrollTarget + WindowSize / ScaleTarget * 0.5f;
+        ScaleTarget = new Vector2(newScale);
+        ScrollTarget = viewCenter - WindowSize / ScaleTarget * 0.5f;
+        ScrollToMakeAreaVisible(both, screenPadding);
+        return true;
+    }
+
+    /** Centers the view on the area at the given zoom. */
+    internal void ShowAreaAtScale(ImRect areaOnCanvas, float scale)
+    {
+        ScaleTarget = new Vector2(scale);
+        ScrollTarget = areaOnCanvas.GetCenter() - WindowSize / ScaleTarget * 0.5f;
+    }
+
     internal ImRect GetVisibleCanvasArea()
     {
         UpdateWindowRect();
         var rectWithSize = ImRect.RectWithSize(WindowPos, WindowSize);
         return InverseTransformRect(rectWithSize);
+    }
+
+    /// <summary>
+    /// The visible area as of the last drawn frame. Unlike <see cref="GetVisibleCanvasArea"/> it doesn't query ImGui,
+    /// so it can be called outside the canvas window, e.g. from a menu or after the render loop has ended.
+    /// </summary>
+    internal ImRect GetLastVisibleCanvasArea()
+    {
+        return InverseTransformRect(ImRect.RectWithSize(WindowPos, WindowSize));
     }
 
 
@@ -176,6 +231,15 @@ public partial class ScalableCanvas
     internal void RequestTargetViewAreaWithTransition(ImRect targetCanvasArea, Transition transition)
     {
         _requestedTransition = new TransitionToArea(targetCanvasArea, transition);
+    }
+
+    /// <summary>
+    /// Drops a requested-but-not-yet-applied view area, so a focus request made in the same frame isn't
+    /// overridden when the pending request is applied afterwards.
+    /// </summary>
+    internal void CancelPendingViewTransition()
+    {
+        _requestedTransition = null;
     }
 
     private void HandleRequestedTransitions()
@@ -236,30 +300,35 @@ public partial class ScalableCanvas
         }
     }
 
-    private CanvasScope GetScopeForCanvasArea(ImRect areaOnCanvas, bool flipY = false)
+    private CanvasScope GetScopeForCanvasArea(ImRect areaOnCanvas, bool flipY = false, float reservedTopFraction = 0)
     {
         var heightOnCanvas = areaOnCanvas.GetHeight();
         var widthOnCanvas = areaOnCanvas.GetWidth();
         var aspectOnCanvas = widthOnCanvas / heightOnCanvas;
 
+        var reservedTopPx = WindowSize.Y * Math.Clamp(reservedTopFraction, 0, 0.9f);
+        var availableHeight = WindowSize.Y - reservedTopPx;
+
         Vector2 scrollTarget;
         float scale;
-        if (aspectOnCanvas > WindowSize.X / WindowSize.Y)
+        if (aspectOnCanvas > WindowSize.X / availableHeight)
         {
             // Center in a high window...
             scale = WindowSize.X / widthOnCanvas;
             scrollTarget = new Vector2(
                                        areaOnCanvas.Min.X,
-                                       areaOnCanvas.Min.Y - (WindowSize.Y / scale - heightOnCanvas) / 2);
+                                       areaOnCanvas.Min.Y - (availableHeight / scale - heightOnCanvas) / 2);
         }
         else
         {
             // Center in a wide window... 
-            scale = WindowSize.Y / heightOnCanvas;
+            scale = availableHeight / heightOnCanvas;
             scrollTarget = new Vector2(
                                        areaOnCanvas.Min.X - (WindowSize.X / scale - widthOnCanvas) / 2,
                                        areaOnCanvas.Min.Y);
         }
+
+        scrollTarget.Y -= reservedTopPx / scale;
 
         var scaleTarget = new Vector2(scale, scale);
         if (flipY)

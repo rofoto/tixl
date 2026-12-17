@@ -7,6 +7,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using T3.Core.Logging;
+using T3.Core.Resource.Assets;
 using T3.Core.Settings;
 using T3.Core.SystemUi;
 using T3.Core.Utils;
@@ -259,14 +260,56 @@ public abstract partial class ShaderCompiler
     {
         var hash = sourceCode.ComputeStableHash();
         hash = entryPoint.ComputeStableHash(hash);
-        return shaderTypeName.ComputeStableHash(hash);
+        hash = shaderTypeName.ComputeStableHash(hash);
+
+        // Unsalted for FXC, so existing DXBC caches and those shipped with exports stay valid.
+        var target = Instance.CacheTarget;
+        return target.Length == 0 ? hash : target.ComputeStableHash(hash);
     }
+
+    /// <summary>
+    /// Folds the content of all nested includes into the cache key, so editing a shared include
+    /// (e.g. a struct definition) invalidates every shader that uses it.
+    /// </summary>
+    private static ulong AddIncludedSourcesToHash(string sourceCode, IResourceConsumer? consumer, ulong hash, HashSet<string> visitedPaths)
+    {
+        foreach (var include in GetIncludesFrom(sourceCode))
+        {
+            if (!AssetRegistry.TryResolveAddress("Lib:shaders/" + include, consumer, out var absolutePath, out _))
+                continue;
+
+            if (!visitedPaths.Add(absolutePath))
+                continue;
+
+            string includeSource;
+            try
+            {
+                includeSource = File.ReadAllText(absolutePath);
+            }
+            catch (Exception)
+            {
+                // The compiler reports unreadable includes
+                continue;
+            }
+
+            hash = includeSource.ComputeStableHash(hash);
+            hash = AddIncludedSourcesToHash(includeSource, consumer, hash, visitedPaths);
+        }
+
+        return hash;
+    }
+
+    /// <summary>
+    /// Distinguishes this compiler's blobs in the shared cache: both backends use the same folder, and a
+    /// blob of the wrong format fails at shader creation.
+    /// </summary>
+    protected virtual string CacheTarget => string.Empty;
 
     private static readonly Dictionary<byte[], ulong> _shaderBytecodeHashes = new();
     private static readonly Dictionary<ulong, byte[]> _shaderBytecodeCache = new();
     
     private static readonly object _shaderCacheLock = new();
-    private static string _shaderCacheRootPath = Path.Combine(FileLocations.TempFolder, "Cache");
+    private static string _shaderCacheRootPath = Path.Combine(FileLocations.CacheDirectory, "Shaders");
     private static string _shaderCacheDirectory = string.Empty;
     private static string? _shaderCacheSeedDirectory;
     private static readonly HashSet<ulong> _ownerlessHashes = [];
@@ -316,6 +359,7 @@ public abstract partial class ShaderCompiler
                 return;
             }
 
+            FileLocations.EnsureCacheDirectory();
             Directory.CreateDirectory(_shaderCacheDirectory);
         }
     }

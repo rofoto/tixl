@@ -1,13 +1,16 @@
 using ImGuiNET;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Operator.Interfaces;
+using T3.Core.Stats;
 using T3.Core.Utils;
 using T3.Editor.Gui.MagGraph.Interaction;
+using T3.Editor.Gui.MagGraph.Interaction.KeyboardEditing;
 using T3.Editor.Gui.MagGraph.Model;
 using T3.Editor.Gui.MagGraph.States;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.Gui.Windows.Layouts;
+using T3.Editor.UiModel;
 using T3.Editor.UiModel.InputsAndTypes;
 using T3.Editor.UiModel.Modification;
 using T3.Editor.UiModel.Selection;
@@ -93,6 +96,7 @@ internal sealed partial class MagGraphView
             }
 
             _context.ItemMovement.PrepareFrame(_context);
+            _context.HideHoverTooltips = SelectionNavigation.HidesHoverTooltips(_context);
 
             if (_context.StateMachine.CurrentState == GraphStates.Default)
             {
@@ -107,6 +111,7 @@ internal sealed partial class MagGraphView
 
             if (!LayoutHandling.FocusMode)
             {
+                DrawReadOnlyWatermark(drawList);
                 DrawBackgroundGrids(drawList);
             }
 
@@ -158,13 +163,20 @@ internal sealed partial class MagGraphView
                 HighlightSplitInsertionPoints(drawList, _context);
 
             // Draw connections
+            _connectionRoutes = _context.CompositionInstance.Symbol.GetSymbolUi().ConnectionRoutes;
+            _context.ConnectionRouting.PrepareFrame();
+            _context.ConnectionRouting.DrawSnapIndicator(_context);
             foreach (var connection in _context.Layout.MagConnections)
             {
                 DrawConnection(connection, drawList, _context);
             }
 
+            DrawMissingItems(drawList);
             DrawOffscreenIndicators(drawList);
             DrawAutoCollectIndicators(drawList);
+            SelectionNavigation.DrawTargetIndicators(_context, drawList);
+            OperatorBookmarks.DrawBadges(_context, drawList);
+            ParameterPopover.Draw(_context);
 
             // Draw special overlays
             if (_context.StateMachine.CurrentState == GraphStates.RenameChild)
@@ -210,14 +222,21 @@ internal sealed partial class MagGraphView
                 // Dragging end to new target input...
                 if (tc.SourceItem != null)
                 {
-                    var sourcePos = new Vector2(tc.SourceItem.Area.Max.X,
-                                                tc.SourceItem.Area.Min.Y + MagGraphItem.GridSize.Y * (0.5f + tc.OutputLineIndex));
-                    if (tc.Style is MagGraphConnection.ConnectionStyles.BottomToTop or MagGraphConnection.ConnectionStyles.BottomToLeft)
+                    if (tc.SourceOutput != null && TryGetAdditionalOutputMarkerPosition(tc.SourceItem, tc.SourceOutput, out var markerPosition))
                     {
-                        sourcePos = new Vector2(sourcePos.X - (tc.SourceItem.Area.GetWidth() / 2.0f), tc.SourceItem.Area.Max.Y);
+                        sourcePosOnScreen = markerPosition;
                     }
+                    else
+                    {
+                        var sourcePos = new Vector2(tc.SourceItem.Area.Max.X,
+                                                    tc.SourceItem.Area.Min.Y + MagGraphItem.GridSize.Y * (0.5f + tc.OutputLineIndex));
+                        if (tc.Style is MagGraphConnection.ConnectionStyles.BottomToTop or MagGraphConnection.ConnectionStyles.BottomToLeft)
+                        {
+                            sourcePos = new Vector2(sourcePos.X - (tc.SourceItem.Area.GetWidth() / 2.0f), tc.SourceItem.Area.Max.Y);
+                        }
 
-                    sourcePosOnScreen = TransformPosition(sourcePos);
+                        sourcePosOnScreen = TransformPosition(sourcePos);
+                    }
 
                     if (_context.StateMachine.CurrentState == GraphStates.DragConnectionEnd
                         && InputSnapper.BestInputMatch.Item != null)
@@ -287,7 +306,10 @@ internal sealed partial class MagGraphView
             OutputSnapper.Update(_context);
             InputSnapper.Update(_context);
 
+            DrawPendingOutputConnection(drawList);
+
             _context.ConnectionHovering.PrepareNewFrame(_context);
+            _context.ItemMovement.UpdateWireSplitIndicator(drawList);
             _context.Placeholder.Update(_context);
 
             // Draw animated Snap indicator
@@ -309,6 +331,37 @@ internal sealed partial class MagGraphView
 
             _context.StateMachine.UpdateAfterDraw(_context);
         }
+    }
+
+    /// <summary>
+    /// Shows the pending connection from an additional output to the open Symbol Browser placeholder.
+    /// The line drops from the output circle and turns into the vertical middle of the placeholder.
+    /// </summary>
+    private void DrawPendingOutputConnection(ImDrawListPtr drawList)
+    {
+        if (!_context.Placeholder.TryGetPendingOutputConnection(out var sourceItem, out var outputLine))
+            return;
+
+        var placeholder = _context.Placeholder.PlaceholderItem;
+        if (placeholder == null || sourceItem == null)
+            return;
+
+        if (!TryGetAdditionalOutputAnchorPosition(sourceItem, outputLine, out var sourcePosOnScreen))
+            return;
+
+        var placeholderMin = TransformPosition(placeholder.PosOnCanvas);
+        var placeholderMax = TransformPosition(placeholder.PosOnCanvas + placeholder.Size);
+        var targetPosOnScreen = new Vector2(placeholderMin.X, (placeholderMin.Y + placeholderMax.Y) * 0.5f);
+
+        var color = TypeUiRegistry.GetPropertiesForType(outputLine.Output.ValueType).Color.Fade(0.6f);
+        var thickness = 2 * CanvasScale;
+
+        var corner = new Vector2(sourcePosOnScreen.X, targetPosOnScreen.Y);
+        drawList.PathClear();
+        drawList.PathLineTo(sourcePosOnScreen);
+        drawList.PathLineTo(corner);
+        drawList.PathLineTo(targetPosOnScreen);
+        drawList.PathStroke(color, ImDrawFlags.None, thickness);
     }
 
     /// <summary>
@@ -335,17 +388,17 @@ internal sealed partial class MagGraphView
 
     private void SmoothItemPositions()
     {
-        const float dampAmount = 0.33f;
+        var dampAmount = MathUtils.DampingForFrame(0.33f, FrameTiming.VisualDeltaSec);
 
         foreach (var i in _context.Layout.Items.Values)
         {
-            i.DampedPosOnCanvas = Vector2.Lerp(i.PosOnCanvas, i.DampedPosOnCanvas, dampAmount);
+            i.DampedPosOnCanvas.DampTowards(i.PosOnCanvas, dampAmount);
         }
 
         foreach (var a in _context.Layout.Sections.Values)
         {
-            a.DampedPosOnCanvas = Vector2.Lerp(a.Section.PosOnCanvas, a.DampedPosOnCanvas, dampAmount);
-            a.DampedSize = Vector2.Lerp(a.Section.Size, a.DampedSize, dampAmount);
+            a.DampedPosOnCanvas.DampTowards(a.Section.PosOnCanvas, dampAmount);
+            a.DampedSize.DampTowards(a.Section.Size, dampAmount);
         }
 
         foreach (var c in _context.Layout.MagConnections)
@@ -357,11 +410,11 @@ internal sealed partial class MagGraphView
             if (c.DampedTargetPos == Vector2.Zero)
                 c.DampedTargetPos = c.TargetPos;
 
-            c.DampedSourcePos = Vector2.Lerp(c.SourcePos, c.DampedSourcePos, dampAmount);
-            c.DampedTargetPos = Vector2.Lerp(c.TargetPos, c.DampedTargetPos, dampAmount);
-            
+            c.DampedSourcePos.DampTowards(c.SourcePos, dampAmount);
+            c.DampedTargetPos.DampTowards(c.TargetPos, dampAmount);
         }
     }
+
 
     private bool _contextMenuIsOpen;
 
@@ -400,6 +453,23 @@ internal sealed partial class MagGraphView
                 //                       );
             }
         }
+    }
+
+    /** Without it a read-only composition looks editable until an edit gets refused. */
+    private void DrawReadOnlyWatermark(ImDrawListPtr drawList)
+    {
+        if (!_context.CompositionInstance.Symbol.SymbolPackage.IsReadOnly)
+            return;
+
+        const string label = "READ ONLY";
+        var font = Fonts.FontBold;
+        var fontSize = MathF.Round(MathF.Min(WindowSize.X * 0.1f, 96 * T3Ui.UiScaleFactor));
+        var textSize = font.CalcTextSizeA(fontSize, float.MaxValue, 0, label);
+        var pos = WindowPos + (WindowSize - textSize) * 0.5f;
+        drawList.AddText(font, fontSize,
+                         new Vector2(MathF.Round(pos.X), MathF.Round(pos.Y)),
+                         UiColors.ForegroundFull.Fade(0.05f * _context.GraphOpacity),
+                         label);
     }
 
     private void DrawBackgroundGrids(ImDrawListPtr drawList)

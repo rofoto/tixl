@@ -161,8 +161,9 @@ internal static class DragAndDropHandling
                     try
                     {
                         // If it was an internal ImGui-managed drag, the payload data might be relevant
-                        // Otherwise, we fall back to our stored _dataString
-                        var internalData = Marshal.PtrToStringAuto(payload.Data);
+                        // Otherwise, we fall back to our stored _dataString.
+                        // Must match the UTF-16 encoding written by StringToHGlobalUni; PtrToStringAuto reads UTF-8 on Linux.
+                        var internalData = Marshal.PtrToStringUni(payload.Data);
                         data = internalData ?? _dataString;
 
                         result = data != null
@@ -190,7 +191,8 @@ internal static class DragAndDropHandling
     /// Internal drags are accepted on mouse release over the rect (no ImGui payload round-trip needed;
     /// the drag data lives in <see cref="_dataString"/> either way).
     /// </summary>
-    internal static DragInteractionResult TryHandleDropOnRect(DragTypes dragType, ImRect area, out string? data)
+    /// <param name="drawsOutline">False for a caller that draws its own drop indication, such as zones splitting one item.</param>
+    internal static DragInteractionResult TryHandleDropOnRect(DragTypes dragType, ImRect area, out string? data, bool drawsOutline = true)
     {
         data = string.Empty;
         if (_activeDragType != dragType)
@@ -203,8 +205,11 @@ internal static class DragAndDropHandling
         }
 
         var isHovered = area.Contains(ImGui.GetMousePos());
-        var color = Color.Orange.Fade(isHovered ? 1f : 0.5f);
-        ImGui.GetWindowDrawList().AddRect(area.Min, area.Max, color, 3, ImDrawFlags.None, isHovered ? 2f : 1f);
+        if (drawsOutline)
+        {
+            var color = Color.Orange.Fade(isHovered ? 1f : 0.5f);
+            ImGui.GetWindowDrawList().AddRect(area.Min, area.Max, color, 3, ImDrawFlags.None, isHovered ? 2f : 1f);
+        }
 
         if (!isHovered)
             return DragInteractionResult.None;
@@ -278,7 +283,9 @@ internal static class DragAndDropHandling
         None,
         Symbol,
         FileAsset,
+        AssetFolder,
         ExternalFile,
         SymbolNameSpace,
+        SetupEntity,
     }
 }

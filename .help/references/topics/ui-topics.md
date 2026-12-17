@@ -55,10 +55,10 @@ id: Settings
 synonyms: Settings Window, User Settings
 classes: SettingsWindow
 
-## Project Settings
-id: ProjectSettings
-synonyms: Composition settings
-classes: ProjectSettingsWindow
+## Composition Settings
+id: CompositionSettings
+synonyms: Project Settings
+classes: CompositionSettingsWindow
 
 ## Symbol
 id: Symbol
@@ -71,6 +71,11 @@ classes: Instance
 ## User Project
 id: UserProject
 classes: EditableSymbolProject
+
+## Project Properties
+id: ProjectProperties
+synonyms: Dependencies, Project Dependencies, Package Properties
+classes: ProjectPropertiesDialog
 
 ## Asset
 id: Asset
@@ -157,6 +162,11 @@ id: ShaderNode
 parent: ShaderGraph
 classes: ShaderGraphNode
 
+## Shader code
+id: ShaderCode
+synonyms: custom shader, hand-written shader, shader source, inline HLSL, shader editing
+classes: CustomDrawMesh, CustomPointShader, ShaderCompiler
+
 ## Field
 id: Field
 synonyms: SDF, distance field, value field
@@ -182,9 +192,21 @@ classes: ProjectsPanel
 id: RenderSettings
 classes: RenderWindow
 
-## Output settings
-id: OutputSettings
-classes: OutputWindowState
+## Output resolution
+id: OutputResolution
+parent: OutputWindow
+synonyms: output settings, resolution override, magic resolution, 0x0 resolution
+classes: OutputWindowState, EditResolutionDialog
+
+## Output setup
+id: OutputSetup
+synonyms: output system, output board, setup view, screen manager, surfaces, slices, regions, patches, projector calibration, mapping, flow outliner, stage board
+classes: SetupOutputView, SetupEntities, OutputPresentation, CalibrationOverlay
+
+## Geometry operators
+id: GeometryOps
+synonyms: geometry nodes, geometry node system, mesh geometry ops, procedural geometry, scalar field
+classes: Geometry, GeometryToMesh
 
 ## IO view
 id: IoView

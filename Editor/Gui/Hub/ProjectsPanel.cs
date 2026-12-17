@@ -8,7 +8,9 @@ using ImGuiNET;
 using T3.Core.SystemUi;
 using T3.Core.Utils;
 using T3.Editor.Compilation;
+using T3.Editor.Gui.Help;
 using T3.Editor.Gui.Window;
+using T3.Editor.Gui.Windows.Layouts;
 using T3.Editor.Gui.Input;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.UiHelpers;
@@ -19,7 +21,7 @@ using T3.Editor.UiModel.ProjectHandling;
 namespace T3.Editor.Gui.Hub;
 
 [HelpUiID("ProjectPanel")]
-internal static class ProjectsPanel
+internal static partial class ProjectsPanel
 {
     public static void Draw(GraphWindow window)
     {
@@ -28,30 +30,15 @@ internal static class ProjectsPanel
         ContentPanel.Begin("Projects", null, DrawProjectTools, -heightForSkillQuest);
 
         FormInputs.AddVerticalSpace(20);
+        DrawMissingProjectDirectoriesWarning();
 
         ImGui.BeginChild("content", new Vector2(0, 0), ImGuiChildFlags.Borders, ImGuiWindowFlags.NoBackground);
         {
             ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(5, 5));
             
-            foreach (var package in EditableSymbolProject.AllProjects)
-            {
-                DrawProjectItem(window, package);
-            }
-            
-            // 2. Draw Archived Projects (Lightweight)
-            if (ProjectSetup.ArchivedProjects.Count > 0)
-            {
-                ImGui.Separator();
-                FormInputs.AddSectionHeader("Archived");
-                ImGui.TextDisabled("Note: Loading reactivated projects might require a restart.");
-                for (var index = 0; index < ProjectSetup.ArchivedProjects.Count; index++)
-                {
-                    var archived = ProjectSetup.ArchivedProjects[index];
-                    DrawArchivedItem(archived);
-                }
-            }
+            DrawProjectList(window);
 
-            // 3. Draw Broken Projects (failed to load — offer recovery)
+            // Broken Projects (failed to load — offer recovery)
             if (ProjectSetup.BrokenProjects.Count > 0)
             {
                 ImGui.Separator();
@@ -66,21 +53,83 @@ internal static class ProjectsPanel
             ImGui.PopStyleVar();
         }
         ImGui.EndChild();
+        CompleteProjectDrag();
         ContentPanel.End();
     }
 
     private static void DrawProjectTools()
     {
         var addProject = "Add Project...";
-        var size = CustomComponents.GetCtaButtonSize(addProject);
+        var ctaSize = CustomComponents.GetCtaButtonSize(addProject);
+        var iconSize = new Vector2(ctaSize.Y, ctaSize.Y);
+        var spacing = ImGui.GetStyle().ItemSpacing.X;
         var state = EditableSymbolProject.AllProjects.Any()
                         ? CustomComponents.ButtonStates.Default
                         : CustomComponents.ButtonStates.Activated;
-        CustomComponents.RightAlign(size.X + 10 * T3Ui.UiScaleFactor);
+        CustomComponents.RightAlign(ctaSize.X + 2 * (spacing + iconSize.X) + 10 * T3Ui.UiScaleFactor);
         if (CustomComponents.DrawCtaButton(addProject, Icon.None, state))
         {
             T3Ui.NewProjectDialog.ShowNextFrame();
         }
+
+        ImGui.SameLine();
+        if (CustomComponents.IconButton(Icon.Settings2, iconSize))
+            WindowManager.SettingsWindow.ShowProjectsCategory();
+        CustomComponents.TooltipForLastItem("Settings for All Projects", "Project folders, USB detection and how many projects stay loaded.");
+
+        ImGui.SameLine();
+        DocumentationButton.Draw(HelpDocId, HelpUrl, iconSize);
+    }
+
+    /// <summary>
+    /// One warning line for configured project folders that don't exist (e.g. an unplugged drive); their
+    /// projects are silently skipped at startup. Clicking it opens the settings to fix the list.
+    /// </summary>
+    private static void DrawMissingProjectDirectoriesWarning()
+    {
+        RefreshMissingProjectDirectories();
+        if (_missingProjectDirectories.Count == 0)
+            return;
+
+        ImGui.BeginGroup();
+        Icon.Warning.DrawAtCursor(UiColors.StatusAttention);
+        ImGui.SameLine(0, 4 * T3Ui.UiScaleFactor);
+        CustomComponents.StylizedText(_missingDirectoriesLabel, Fonts.FontNormal, UiColors.StatusAttention);
+        ImGui.EndGroup();
+
+        if (ImGui.IsItemClicked())
+            WindowManager.SettingsWindow.ShowProjectsCategory();
+
+        CustomComponents.TooltipForLastItem(_missingDirectoriesTooltip, "Click to edit the project folders in the settings.");
+        FormInputs.AddVerticalSpace(5);
+    }
+
+    /** Directory.Exists can stall on network or removable drives, so the check runs only every few seconds. */
+    private static void RefreshMissingProjectDirectories()
+    {
+        var now = ImGui.GetTime();
+        if (now - _missingDirectoriesCheckTime < 3)
+            return;
+
+        _missingDirectoriesCheckTime = now;
+        _missingProjectDirectories.Clear();
+        var projectDirectories = UserSettings.Config.ProjectDirectories;
+        if (projectDirectories == null)
+            return;
+
+        foreach (var directory in projectDirectories)
+        {
+            if (!string.IsNullOrWhiteSpace(directory) && !Directory.Exists(directory))
+                _missingProjectDirectories.Add(directory);
+        }
+
+        if (_missingProjectDirectories.Count == 0)
+            return;
+
+        _missingDirectoriesLabel = _missingProjectDirectories.Count == 1
+                                       ? "Project folder not found: " + _missingProjectDirectories[0]
+                                       : $"{_missingProjectDirectories.Count} project folders not found";
+        _missingDirectoriesTooltip = string.Join("\n", _missingProjectDirectories);
     }
 
     /// <summary>Draws one project row. Returns true when a click loaded the project into the given window.</summary>
@@ -91,11 +140,22 @@ internal static class ProjectsPanel
 
         var dl = ImGui.GetWindowDrawList();
 
-        ImGui.PushID(package.DisplayName);
+        // Two projects can share a display name (same csproj name in different folders); the folder is unique.
+        ImGui.PushID(package.Folder);
         var isOpened = OpenedProject.OpenedProjects.TryGetValue(package, out var openedProject);
         var name = package.DisplayName;
+
+        // The options icon drawn on top of the row must win the hit test.
+        ImGui.SetNextItemAllowOverlap();
         var clicked = ImGui.InvisibleButton(name, ProjectItemSize);
-        var isHovered = ImGui.IsItemHovered();
+        ImGui.OpenPopupOnItemClick(ProjectContextMenuId, ImGuiPopupFlags.MouseButtonRight);
+        HandleProjectDragSource(package, name);
+
+        // Releasing a project dragged onto a group header must not also open it.
+        if (_draggedProjectId == package.Id)
+            clicked = false;
+
+        var isHovered = ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenOverlappedByItem);
         var backgroundColor = isHovered
                                   ? UiColors.ForegroundFull.Fade(0.1f)
                                   : UiColors.ForegroundFull.Fade(0.05f);
@@ -106,6 +166,8 @@ internal static class ProjectsPanel
 
         var padding = 3f * T3Ui.UiScaleFactor;
         var hasCorruptFiles = package.HasCorruptedSymbolFiles;
+        var editableProject = package as EditableSymbolProject;
+        var dependencyProblems = editableProject is { IsBuiltIn: false } ? PackageDependencies.GetProblems(editableProject) : null;
         if (hasCorruptFiles || isOpened)
         {
             // Magenta "needs attention" bar for a project with corrupt files; the normal active bar otherwise.
@@ -114,12 +176,12 @@ internal static class ProjectsPanel
                              hasCorruptFiles ? UiColors.StatusAttention : UiColors.BackgroundActive, 2);
         }
 
-        var rootName = package.RootNamespace.Split(".")[^1];
+        var rootName = editableProject?.CsProjectFile.Title ?? package.RootNamespace.Split(".")[^1];
         if (isOpened)
             rootName += " (loaded)";
 
         var y = padding;
-        var x = 20f;
+        var x = ProjectTitleIndent;
         dl.AddText(Fonts.FontBold,
                    Fonts.FontBold.FontSize,
                    min + new Vector2(x, y),
@@ -143,10 +205,30 @@ internal static class ProjectsPanel
             dl.AddText(Fonts.FontSmall, Fonts.FontSmall.FontSize, min + new Vector2(x, y),
                        UiColors.StatusAttention, corruptLabel);
         }
+        else if (ProjectRenaming.GetPending(package.Folder) is { } pendingRename)
+        {
+            dl.AddText(Fonts.FontSmall, Fonts.FontSmall.FontSize, min + new Vector2(x, y),
+                       UiColors.StatusAttention, GetPendingRenameLabel(pendingRename.NewName));
+        }
+        else if (dependencyProblems is { Count: > 0 })
+        {
+            dl.AddText(Fonts.FontSmall, Fonts.FontSmall.FontSize, min + new Vector2(x, y),
+                       UiColors.StatusAttention, PackageDependencies.GetProblemsLabel(editableProject!));
+        }
         else
         {
             dl.AddText(Fonts.FontSmall, Fonts.FontSmall.FontSize, min + new Vector2(x, y),
                        UiColors.TextMuted, GetSavedInfoLabel(package));
+        }
+
+        if (!hasCorruptFiles && dependencyProblems is { Count: > 0 } && isHovered)
+        {
+            ImGui.BeginTooltip();
+            ImGui.TextColored(UiColors.StatusAttention, "Declared dependencies that are missing or too old:");
+            foreach (var problem in dependencyProblems)
+                ImGui.TextUnformatted(problem.Dependency.Id);
+            ImGui.TextColored(UiColors.TextMuted, "Right-click > Project Properties... to review them.");
+            ImGui.EndTooltip();
         }
 
         if (hasCorruptFiles && isHovered)
@@ -158,17 +240,32 @@ internal static class ProjectsPanel
             ImGui.EndTooltip();
         }
 
+        var optionsIconSize = new Vector2(ImGui.GetFrameHeight());
+        var optionsIconPos = new Vector2(max.X - optionsIconSize.X - padding, min.Y + padding).Floor();
+
+        var thumbnailHeight = ProjectItemSize.Y - padding * 2;
+        var thumbnailSize = new Vector2(thumbnailHeight * 4 / 3f, thumbnailHeight);
+        var thumbnailPos = new Vector2(optionsIconPos.X - thumbnailSize.X - padding, min.Y + padding);
         var thumbnail = ThumbnailManager.GetThumbnail(package.Id, package, ThumbnailManager.Categories.PackageMeta);
         if (thumbnail.IsReady && ThumbnailManager.AtlasSrv != null)
         {
-            var height = ProjectItemSize.Y - padding * 2;
-            var size = new Vector2(height * 4 / 3f, height);
-            var pos = new Vector2(max.X - size.X - padding, min.Y + padding);
-            dl.AddImage(ThumbnailManager.AtlasSrv.NativePointer,
-                        pos,
-                        pos + size,
+            dl.AddImage((IntPtr)ThumbnailManager.AtlasSrv.ImGuiTextureId,
+                        thumbnailPos,
+                        thumbnailPos + thumbnailSize,
                         thumbnail.UvMin, thumbnail.UvMax);
         }
+
+        // Makes the context menu discoverable for people who don't think of right-clicking.
+        ImGui.SetCursorScreenPos(optionsIconPos);
+        if (CustomComponents.IconButton(Icon.Settings2, optionsIconSize))
+            ImGui.OpenPopup(ProjectContextMenuId);
+
+        CustomComponents.TooltipForLastItem("Project options");
+
+        // Back to the row's bottom edge, and submit an item there: the native ImGui build aborts when a
+        // window ends right after SetCursorScreenPos without one. The empty Dummy adds only the usual spacing.
+        ImGui.SetCursorScreenPos(new Vector2(min.X, max.Y));
+        ImGui.Dummy(Vector2.Zero);
 
         var wasOpened = false;
         if (clicked && hasCorruptFiles)
@@ -196,18 +293,29 @@ internal static class ProjectsPanel
         }
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
-        if (ImGui.BeginPopupContextItem("windows_context_menu"))
+        if (ImGui.BeginPopup(ProjectContextMenuId))
         {
-            if (CustomComponents.DrawMenuItem(_revealInExplorerId, "Reveal in Explorer", reserveIconColumn: false))
+            CustomComponents.DrawMenuGroupLabel("Project", alignWithIconColumn: false);
+            if (CustomComponents.DrawMenuItem(_revealInExplorerId, PlatformNames.RevealInFileBrowser, reserveIconColumn: false))
             {
                 CoreUi.Instance.OpenWithDefaultApplication(package.Folder);
             }
 
             if (package is EditableSymbolProject { IsBuiltIn: false } shareableProject)
             {
-                if (CustomComponents.DrawMenuItem(_shareProjectId, "Share Project...", reserveIconColumn: false))
+                if (CustomComponents.DrawMenuItem(_shareProjectId, "Share...", reserveIconColumn: false))
                 {
                     T3Ui.ShareProjectDialog.ShowNextFrame(shareableProject);
+                }
+
+                if (CustomComponents.DrawMenuItem(_renameProjectId, "Rename...", reserveIconColumn: false))
+                {
+                    T3Ui.RenameProjectDialog.ShowNextFrame(shareableProject);
+                }
+
+                if (CustomComponents.DrawMenuItem(_projectPropertiesId, "Properties...", reserveIconColumn: false))
+                {
+                    T3Ui.ProjectPropertiesDialog.ShowNextFrame(shareableProject);
                 }
             }
 
@@ -217,22 +325,17 @@ internal static class ProjectsPanel
                 ImGui.EndMenu();
             }
 
-            if (CustomComponents.DrawMenuItem(_unloadProjectId, "Unload Project", isEnabled: isOpened, reserveIconColumn: false))
+            if (CustomComponents.DrawSubMenu(_moveToGroupId, "Move to Group"))
+            {
+                DrawMoveToGroupItems(package.Id);
+                ImGui.EndMenu();
+            }
+
+            if (CustomComponents.DrawMenuItem(_unloadProjectId, "Unload", isEnabled: isOpened, reserveIconColumn: false))
             {
                 if (OpenedProject.TryUnload(package))
                 {
                     Log.Debug($"Project '{package.DisplayName}' unloaded successfully");
-                }
-            }
-
-            if(CustomComponents.DrawMenuItem(_archiveProjectId, "Archive Project", reserveIconColumn: false))
-            {
-                if (package is EditableSymbolProject editableProject)
-                {
-                    if (isOpened)
-                        OpenedProject.TryUnload(package);
-                    
-                    ProjectSetup.SetProjectArchived(editableProject.CsProjectFile, true);
                 }
             }
 
@@ -243,74 +346,6 @@ internal static class ProjectsPanel
 
         ImGui.PopID();
         return wasOpened;
-    }
-
-    private static void DrawArchivedItem(ProjectSetup.ArchivedProjectInfo archivedProject)
-    {
-        var dl = ImGui.GetWindowDrawList();
-
-        ImGui.PushID(archivedProject.Name);
-        var name = archivedProject.Name;
-        var clicked = ImGui.InvisibleButton(name, ProjectItemSize);
-        var isHovered = ImGui.IsItemHovered();
-        var backgroundColor = isHovered
-                                  ? UiColors.ForegroundFull.Fade(0.1f)
-                                  : UiColors.ForegroundFull.Fade(0.05f);
-
-        var min = ImGui.GetItemRectMin();
-        var max = ImGui.GetItemRectMax();
-        dl.AddRectFilled(min, max, backgroundColor, 6);
-
-        var padding = 3f * T3Ui.UiScaleFactor;
-        
-        var rootName = archivedProject.RootNamespace?.Split(".")[^1];
-
-        var y = padding;
-        var x = 20f;
-        dl.AddText(Fonts.FontBold,
-                   Fonts.FontBold.FontSize,
-                   min + new Vector2(x, y),
-                   UiColors.Text, rootName);
-
-        y += Fonts.FontNormal.FontSize + 5;
-
-        dl.AddText(Fonts.FontSmall,
-                   Fonts.FontSmall.FontSize,
-                   min + new Vector2(x, y),
-                   UiColors.TextMuted, archivedProject.Folder);
-
-        y += Fonts.FontSmall.FontSize + 5;
-
-        dl.AddText(Fonts.FontSmall,
-                   Fonts.FontSmall.FontSize,
-                   min + new Vector2(x, y),
-                   UiColors.TextMuted, archivedProject.Folder);
-
-        var thumbnail = ThumbnailManager.GetThumbnail(archivedProject.Id, archivedProject, ThumbnailManager.Categories.PackageMeta);
-        if (thumbnail.IsReady && ThumbnailManager.AtlasSrv != null)
-        {
-            var height = ProjectItemSize.Y - padding * 2;
-            var size = new Vector2(height * 4 / 3f, height);
-            var pos = new Vector2(max.X - size.X - padding, min.Y + padding);
-            dl.AddImage(ThumbnailManager.AtlasSrv.NativePointer,
-                        pos,
-                        pos + size,
-                        thumbnail.UvMin, thumbnail.UvMax);
-        }
-        
-        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
-        if (ImGui.BeginPopupContextItem("windows_context_menu"))
-        {
-            if(CustomComponents.DrawMenuItem(_reactivateProjectId, "Reactivate Project", reserveIconColumn: false))
-            {
-                ProjectSetup.SetProjectArchived(archivedProject.ProjectFile, false);
-            }
-            ImGui.EndPopup();
-        }
-
-        ImGui.PopStyleVar();
-
-        ImGui.PopID();
     }
 
     private static void DrawBrokenItem(ProjectSetup.BrokenProjectInfo broken)
@@ -335,7 +370,7 @@ internal static class ProjectsPanel
                          UiColors.StatusAttention, 2);
 
         var y = padding;
-        var x = 20f;
+        var x = ProjectTitleIndent;
         dl.AddText(Fonts.FontBold, Fonts.FontBold.FontSize, min + new Vector2(x, y), UiColors.Text, broken.Name);
 
         y += Fonts.FontNormal.FontSize + 5;
@@ -362,7 +397,7 @@ internal static class ProjectsPanel
                 ImGui.EndMenu();
             }
 
-            if (CustomComponents.DrawMenuItem(_revealBrokenInExplorerId, "Reveal in Explorer", reserveIconColumn: false))
+            if (CustomComponents.DrawMenuItem(_revealBrokenInExplorerId, PlatformNames.RevealInFileBrowser, reserveIconColumn: false))
             {
                 CoreUi.Instance.OpenWithDefaultApplication(broken.Folder);
             }
@@ -375,7 +410,22 @@ internal static class ProjectsPanel
         ImGui.PopID();
     }
 
+    /** Cached per name: the row is drawn every frame and must not build the string each time. */
+    private static string GetPendingRenameLabel(string newName)
+    {
+        if (!_pendingRenameLabels.TryGetValue(newName, out var label))
+        {
+            label = $"Renamed to {newName} after restart";
+            _pendingRenameLabels[newName] = label;
+        }
+
+        return label;
+    }
+
     public static Vector2 ProjectItemSize => new Vector2(400, 65) * T3Ui.UiScaleFactor;
+
+    /** Left edge of the text in project rows; group header titles line up with it. */
+    private static float ProjectTitleIndent => MathF.Round(20 * T3Ui.UiScaleFactor);
 
     /// <summary>
     /// "Saved 23 days ago with v4.2" for a project row. Composing it needs file mtime IO, so the
@@ -625,20 +675,29 @@ internal static class ProjectsPanel
 
     private readonly record struct BackupContentStats(int Operators, int Connections);
 
+    private const string HelpDocId = "ProjectPanel";
+    private const string HelpUrl = "https://help.tixl.app/using/";
+
+    private const string ProjectContextMenuId = "windows_context_menu";
     private static readonly Dictionary<string, (double LastUpdate, string Label)> _savedInfoLabels = new();
+    private static readonly Dictionary<string, string> _pendingRenameLabels = new();
     private static readonly List<(string Label, AutoBackup.AutoBackup.BackupEntry Entry)> _backupMenuItems = new();
     private static readonly Dictionary<string, int> _backupSymbolCountsByPath = new();
     private static readonly ConcurrentDictionary<string, BackupContentStats> _backupContentStats = new();
     private static readonly HashSet<string> _contentStatsQueued = new();
     private static string? _backupMenuFolder;
+    private static readonly List<string> _missingProjectDirectories = new();
+    private static string _missingDirectoriesLabel = string.Empty;
+    private static string _missingDirectoriesTooltip = string.Empty;
+    private static double _missingDirectoriesCheckTime = double.NegativeInfinity;
     private static double _backupMenuUpdateTime;
 
     private static readonly int _revealInExplorerId = nameof(_revealInExplorerId).GetHashCode();
     private static readonly int _shareProjectId = nameof(_shareProjectId).GetHashCode();
+    private static readonly int _renameProjectId = nameof(_renameProjectId).GetHashCode();
+    private static readonly int _projectPropertiesId = nameof(_projectPropertiesId).GetHashCode();
     private static readonly int _restoreFromBackupId = nameof(_restoreFromBackupId).GetHashCode();
     private static readonly int _unloadProjectId = nameof(_unloadProjectId).GetHashCode();
-    private static readonly int _archiveProjectId = nameof(_archiveProjectId).GetHashCode();
-    private static readonly int _reactivateProjectId = nameof(_reactivateProjectId).GetHashCode();
     private static readonly int _restoreBrokenFromBackupId = nameof(_restoreBrokenFromBackupId).GetHashCode();
     private static readonly int _revealBrokenInExplorerId = nameof(_revealBrokenInExplorerId).GetHashCode();
     private static readonly int _noBackupsFoundId = nameof(_noBackupsFoundId).GetHashCode();

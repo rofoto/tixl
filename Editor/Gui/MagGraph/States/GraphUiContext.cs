@@ -83,11 +83,15 @@ internal sealed class GraphUiContext
     internal float GraphOpacity = 1;
 
     internal bool PreventInteraction => ProjectView.GraphImageBackground.HasInteractionFocus;
+
+    /** Set each frame from <see cref="SelectionNavigation.HidesHoverTooltips"/>. */
+    internal bool HideHoverTooltips;
     
     internal readonly MagGraphView View;
     internal readonly MagItemMovement ItemMovement;
     internal readonly PlaceholderCreation Placeholder;
     internal readonly ConnectionHovering ConnectionHovering = new();
+    internal readonly ConnectionRouting ConnectionRouting = new();
     internal readonly MagGraphLayout Layout = new();
     
     internal readonly StateMachine<GraphUiContext> StateMachine;
@@ -127,23 +131,8 @@ internal sealed class GraphUiContext
     
     internal bool TryGetActiveOutputLine(out MagGraphItem.OutputLine outputLine)
     {
-        if (ActiveSourceItem == null || ActiveSourceItem.OutputLines.Length == 0)
-        {
-            outputLine = default;
-            return false;
-        }
-
-        foreach (var l in ActiveSourceItem
-                    .OutputLines)
-        {
-            if (l.Id != ActiveSourceOutputId) 
-                continue;
-            
-            outputLine = l;
-            return true;
-        }
         outputLine = default;
-        return false;
+        return ActiveSourceItem != null && ActiveSourceItem.TryGetOutputLine(ActiveSourceOutputId, out outputLine);
     }
     
     internal bool TryGetActiveInputLine(out MagGraphItem.InputLine inputLine)

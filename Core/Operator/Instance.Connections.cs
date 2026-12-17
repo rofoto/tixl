@@ -91,7 +91,7 @@ public abstract partial class Instance
             // note: by accessing the Values property, all children are guaranteed to be created, even if they are not connected to anything
             symbol.Animator.CreateUpdateActionsForExistingCurves(instance.Children.Values);
 
-            if (child.IsBypassed)
+            if (child.IsBypassed && !child.IsMainOutputDisabled)
             {
                 SetBypassFor(instance, true, invalidate: false);
             }
@@ -288,32 +288,18 @@ public abstract partial class Instance
                     InvalidateConnected(commandInput);
                 break;
 
-            case Slot<MeshGeometry> geometryOutput when mainInputSlot is Slot<MeshGeometry> geometryInput:
+            case Slot<Geometry> unifiedOutput when mainInputSlot is Slot<Geometry> unifiedInput:
                 if (shouldBypass)
                 {
-                    wasByPassed = geometryOutput.TrySetBypassToInput(geometryInput);
+                    wasByPassed = unifiedOutput.TrySetBypassToInput(unifiedInput);
                 }
                 else
                 {
-                    geometryOutput.RestoreUpdateAction();
+                    unifiedOutput.RestoreUpdateAction();
                 }
 
                 if (invalidate)
-                    InvalidateConnected(geometryInput);
-                break;
-
-            case Slot<CurveGeometry> curveOutput when mainInputSlot is Slot<CurveGeometry> curveInput:
-                if (shouldBypass)
-                {
-                    wasByPassed = curveOutput.TrySetBypassToInput(curveInput);
-                }
-                else
-                {
-                    curveOutput.RestoreUpdateAction();
-                }
-
-                if (invalidate)
-                    InvalidateConnected(curveInput);
+                    InvalidateConnected(unifiedInput);
                 break;
 
             case Slot<BufferWithViews> bufferOutput when mainInputSlot is Slot<BufferWithViews> bufferInput:
@@ -464,9 +450,9 @@ public abstract partial class Instance
                     InvalidateParentInputs(connection);
                 }
             }
-            else
+            else if (bufferInput.FirstConnection is { } connection)
             {
-                var connection = bufferInput.FirstConnection;
+                // An unconnected input uses its own value and has no upstream slot to invalidate.
                 InvalidateParentInputs(connection);
             }
 

@@ -5,6 +5,7 @@ using T3.Core.Animation;
 using T3.Core.DataTypes;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Operator;
+using T3.Core.Stats;
 using T3.Core.Utils;
 using T3.Editor.Gui.InputUi.VectorInputs;
 using T3.Editor.Gui.Interaction;
@@ -77,16 +78,23 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
 
             if (UserActions.InsertKeyframeWithIncrement.Triggered())
             {
-                symbolUi.FlagAsModified();
-                SelectedKeyframes.Clear();
+                // Increment-tapping (step markers) targets only the parameters the user picked by selecting
+                // one of their keys; spraying +1 keys onto every visible parameter wrecks unrelated animations.
+                var parametersWithSelectedKeys = new List<TimeLineCanvas.AnimationParameter>();
                 foreach (var p in AnimationParameters)
                 {
-                    // Increment-tapping (step markers) only makes sense on scalar parameters — spraying
-                    // +1 keys onto every visible vector (e.g. a Color fade) wrecks their animation.
-                    if (p.Curves.Length != 1)
-                        continue;
+                    if (HasSelectedKeyframe(p))
+                        parametersWithSelectedKeys.Add(p);
+                }
 
-                    InsertNewKeyframe(p, (float)Animator.GetLocalAnimationTime(p.Instance, TimeLineCanvas.Playback.TimeInBars), increment: 1);
+                if (parametersWithSelectedKeys.Count > 0)
+                {
+                    symbolUi.FlagAsModified();
+                    SelectedKeyframes.Clear();
+                    foreach (var p in parametersWithSelectedKeys)
+                    {
+                        InsertNewKeyframe(p, (float)Animator.GetLocalAnimationTime(p.Instance, TimeLineCanvas.Playback.TimeInBars), increment: 1);
+                    }
                 }
             }
 
@@ -326,7 +334,7 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
                     }
                     ImGui.PopID();
 
-                    var baseColor = CurveColors[i % CurveColors.Length];
+                    var baseColor = VectorComponentColors.GetCurveColor(i);
                     var alpha = isVisible ? 1f : 0.25f;
                     if (compHovered) alpha = 1f;
                     var color = baseColor.Fade(alpha);
@@ -495,7 +503,7 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
         else
         {
             var posOnScreen = new Vector2(
-                                          TimeLineCanvas.Current.TransformX(hoverTime) - KeyframeIconWidth / 2 + 1,
+                                          TimeLineCanvas.Current.TransformX(hoverTime) - KeyframeIconWidth * T3Ui.UiScaleFactor / 2 + 1,
                                           layerArea.Min.Y);
             Icons.DrawIconAtScreenPosition(Icon.DopeSheetKeyframeLinear, posOnScreen);
         }
@@ -517,7 +525,19 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
         }
     }
 
-    internal static readonly Color GrayCurveColor = new(0.8f, 1f, 1.0f, 0.3f);
+    private bool HasSelectedKeyframe(TimeLineCanvas.AnimationParameter parameter)
+    {
+        foreach (var curve in parameter.Curves)
+        {
+            foreach (var key in curve.GetVDefinitions())
+            {
+                if (SelectedKeyframes.Contains(key))
+                    return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Is component <paramref name="bit"/> of the parameter (hash) currently visible?
@@ -571,14 +591,6 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
             return 0.4f;
         return 1f;
     }
-
-    internal static readonly Color[] CurveColors =
-        {
-            new(1f, 0.2f, 0.2f, 0.4f),
-            new(0.1f, 1f, 0.2f, 0.4f),
-            new(0.1f, 0.4f, 1.0f, 0.6f),
-            GrayCurveColor,
-        };
 
     internal static readonly string[] CurveNames =
         [
@@ -652,7 +664,9 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
             }
 
             var fade = HoverFadeAlpha(parameter.Hash, bit);
-            var bodyColor = (parameter.Curves.Length > 1 ? CurveColors[curveIndex % 4] : GrayCurveColor).Fade(fade);
+            var bodyColor = (parameter.Curves.Length > 1
+                                 ? VectorComponentColors.GetCurveColor(curveIndex)
+                                 : VectorComponentColors.GrayCurveColor).Fade(fade);
             var outsideColor = bodyColor.Fade(0.3f);
 
             // Always draw 3 segments: dimmed pre, full body, dimmed post
@@ -663,8 +677,9 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
 
             curveIndex++;
         }
-        minValue = parameter.DampedMinValue.DampTowards(minValue);
-        maxValue = parameter.DampedMaxValue.DampTowards(maxValue);
+        var rangeDamping = MathUtils.DampingForFrame(0.9f, FrameTiming.VisualDeltaSec);
+        minValue = parameter.DampedMinValue.DampTowards(minValue, rangeDamping);
+        maxValue = parameter.DampedMaxValue.DampTowards(maxValue, rangeDamping);
     }
 
     private static void DrawDopeSheetPolyline(ReadOnlySpan<Vector2> points, TimeLineCanvas canvas,
@@ -767,8 +782,8 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
 
             if (availableSpace > 30)
             {
-                var labelPos = new Vector2(posOnScreen.X + KeyframeIconWidth / 2 + 6,
-                                           layerArea.Min.Y + 3);
+                var labelPos = new Vector2(posOnScreen.X + (KeyframeIconWidth / 2 + 6) * T3Ui.UiScaleFactor,
+                                           layerArea.Min.Y + 3 * T3Ui.UiScaleFactor);
 
                 var color = UiColors.StatusAnimated.Fade(availableSpace.RemapAndClamp(30, 50, 0, 1).Clamp(0, 1));
                 ImGui.PushFont(Fonts.FontSmall);
@@ -808,7 +823,7 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
             ImGui.SetCursorScreenPos(posOnScreen);
 
             // Click released
-            var keyframeSize = new Vector2(10, 24);
+            var keyframeSize = new Vector2(KeyframeIconWidth, 24) * T3Ui.UiScaleFactor;
             if (ImGui.InvisibleButton("##key", keyframeSize))
             {
                 var justClicked = ImGui.GetMouseDragDelta().Length() < UserSettings.Config.ClickThreshold;
@@ -868,8 +883,8 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
                 var inputUi = symbolUi.InputUis[parameter.Input.Id];
                 if (inputUi is FloatInputUi floatInputUi)
                 {
-                    var size = new Vector2(60, 25);
-                    ImGui.SetCursorScreenPos(posOnScreen + new Vector2(-size.X / 2, keyframeSize.Y - 5));
+                    var size = new Vector2(60, 25) * T3Ui.UiScaleFactor;
+                    ImGui.SetCursorScreenPos(posOnScreen + new Vector2(-size.X / 2, keyframeSize.Y - 5 * T3Ui.UiScaleFactor));
                     ImGui.BeginChild($"##kf{keyHash}", size, ImGuiChildFlags.FrameStyle, ImGuiWindowFlags.NoScrollbar);
                     ImGui.PushFont(Fonts.FontSmall);
                     var tmp = (float)vDef.Value;
@@ -901,8 +916,8 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
                 }
                 else if (inputUi is IntInputUi intInputUi)
                 {
-                    var size = new Vector2(60, 25);
-                    ImGui.SetCursorScreenPos(posOnScreen + new Vector2(-size.X / 2, keyframeSize.Y - 5));
+                    var size = new Vector2(60, 25) * T3Ui.UiScaleFactor;
+                    ImGui.SetCursorScreenPos(posOnScreen + new Vector2(-size.X / 2, keyframeSize.Y - 5 * T3Ui.UiScaleFactor));
                     ImGui.BeginChild($"##kf{keyHash}", size, ImGuiChildFlags.FrameStyle, ImGuiWindowFlags.NoScrollbar);
                     ImGui.PushFont(Fonts.FontSmall);
                     var tmp = (int)vDef.Value;
@@ -964,9 +979,10 @@ internal sealed class DopeSheetArea : AnimationParameterEditing, ITimeObjectMani
 
         if (_changeKeyframesCommand == null)
         {
-            TimeLineCanvas.Current.StartDragCommand(compositionSymbolId);
+            TimeLineCanvas.Current.StartKeyframeDragCommand(compositionSymbolId);
         }
 
+        TimeLineCanvas.Current.RequestEdgeScrolling();
         var newDragTime = TimeLineCanvas.Current.InverseTransformX(ImGui.GetIO().MousePos.X);
 
         if (!ImGui.GetIO().KeyShift)

@@ -20,7 +20,11 @@ namespace T3.Editor.Gui.Windows;
 /// </summary>
 internal sealed class ViewSelectionPinning
 {
-    public void DrawPinning()
+    /** The pin before a peek, restored when the peek ends */
+    private readonly record struct PeekState(bool IsPinned, IReadOnlyList<Guid> InstancePath, ProjectView? ProjectView, Guid SelectedOutputId);
+
+    /// <param name="isPrimaryWindow">Only the primary output window responds to the pin key, so only it lists the shortcut.</param>
+    public void DrawPinning(bool isPrimaryWindow, Action? drawExtraMenuItems = null)
     {
         if (!TryGetPinnedOrSelectedInstance(out var pinnedOrSelectedInstance, out var canvas))
         {
@@ -34,11 +38,11 @@ internal sealed class ViewSelectionPinning
         var oneSelected = nodeSelection.Selection.Count == 1;
         var selectedOp = nodeSelection.GetFirstSelectedInstance();
         var isPinnedToSelected = pinnedOrSelectedInstance == selectedOp;
+        var pinShortcut = isPrimaryWindow ? UserActions.PinToOutputWindow.ListShortcuts() : null;
 
-        // FIXME: This is a hack and will only work with a single output window...
-        nodeSelection.PinnedIds.Clear();
         if (_isPinned)
-            nodeSelection.PinnedIds.Add(pinnedOrSelectedInstance.SymbolChildId);
+            nodeSelection.MarkPinned(pinnedOrSelectedInstance.SymbolChildId);
+
         var iconSize = new Vector2(ImGui.GetFrameHeight(), ImGui.GetFrameHeight());
         if (CustomComponents.IconButton(Icon.Pin,
                                         iconSize,
@@ -47,7 +51,7 @@ internal sealed class ViewSelectionPinning
         {
             if (_isPinned)
             {
-                _isPinned = false;
+                Unpin();
             }
             else
             {
@@ -55,18 +59,17 @@ internal sealed class ViewSelectionPinning
             }
         }
 
-        CustomComponents.TooltipForLastItem("Pin output to active operator.",
-                                            UserActions.PinToOutputWindow.ListShortcuts());
+        CustomComponents.TooltipForLastItem("Pin output to active operator.", pinShortcut);
 
         if (_isPinned)
         {
             ImGui.SameLine();
+            var canPinSelection = oneSelected && !isPinnedToSelected;
             if (CustomComponents.IconButton(Icon.PlayOutput,
                                             iconSize,
-                                            isPinnedToSelected ? CustomComponents.ButtonStates.Disabled : CustomComponents.ButtonStates.Emphasized
+                                            canPinSelection ? CustomComponents.ButtonStates.Emphasized : CustomComponents.ButtonStates.Disabled
                                            )
-                && !isPinnedToSelected
-                && oneSelected)
+                && canPinSelection)
             {
                 PinSelectionToView(canvas);
             }
@@ -75,19 +78,14 @@ internal sealed class ViewSelectionPinning
             {
                 CustomComponents.TooltipForLastItem(selectedOp != null
                                                         ? $"Pin output to selected {selectedOp.Symbol.Name}."
-                                                        : $"Select an operator and click to update pinning.",
-                                                    UserActions.PinToOutputWindow.ListShortcuts());
+                                                        : "Select an operator and click to update pinning.",
+                                                    pinShortcut);
             }
         }
 
         ImGui.SameLine();
         ImGui.SetNextItemWidth(200 * T3Ui.UiScaleFactor);
         var suffix = _isPinned ? " (pinned)" : " (selected)";
-
-        if (TryGetPinnedEvaluationInstance(canvas.Structure, out var pinnedEvaluationInstance))
-        {
-            suffix += " -> " + pinnedEvaluationInstance.Symbol.Name + " (Final)";
-        }
 
         var symbolName = pinnedOrSelectedInstance.Symbol.Name;
         var symbolChildName = pinnedOrSelectedInstance.SymbolChild?.Name;
@@ -97,7 +95,7 @@ internal sealed class ViewSelectionPinning
         }
 
         ImGui.PushStyleColor(ImGuiCol.Text, UiColors.TextMuted.Rgba);
-        var open = ImGui.BeginCombo("##pinning", symbolName + suffix);
+        var open = ImGui.BeginCombo("##pinning", symbolName + suffix, ImGuiComboFlags.HeightLarge);
         ImGui.PopStyleColor();
 
         if (open)
@@ -116,7 +114,7 @@ internal sealed class ViewSelectionPinning
                     if (instanceSelectedInGraph != pinnedOrSelectedInstance)
                     {
                         if (CustomComponents.DrawMenuItem(_pinSelectionToViewId, "Pin Selection to View",
-                                                          UserActions.PinToOutputWindow.ListShortcuts(), reserveIconColumn: false))
+                                                          pinShortcut, reserveIconColumn: false))
                         {
                             PinSelectionToView(canvas);
                         }
@@ -126,39 +124,18 @@ internal sealed class ViewSelectionPinning
             else
             {
                 if (CustomComponents.DrawMenuItem(_pinSelectionToViewId, "Pin Selection to View",
-                                                  UserActions.PinToOutputWindow.ListShortcuts(), reserveIconColumn: false))
+                                                  pinShortcut, reserveIconColumn: false))
                 {
                     PinSelectionToView(canvas);
                 }
             }
 
-            if (pinnedEvaluationInstance != null)
-            {
-                if (CustomComponents.DrawMenuItem(_unpinStartOperatorId, "Unpin Start Operator", reserveIconColumn: false))
-                {
-                    _pinnedEvaluationInstancePath = [];
-                }
-            }
-            else
-            {
-                if (CustomComponents.DrawMenuItem(_pinAsStartOperatorId, "Pin as Start Operator", reserveIconColumn: false))
-                {
-                    PinSelectionAsEvaluationStart(nodeSelection.GetFirstSelectedInstance());
-                }
-            }
-
             if (ProjectView.Focused != null)
             {
-                if (CustomComponents.DrawMenuItem(_showInGraphId, "Show in Graph", reserveIconColumn: false))
+                if (CustomComponents.DrawMenuItem(_showInGraphId, "Show in Graph",
+                                                  UserActions.ShowInGraph.ListShortcuts(), reserveIconColumn: false))
                 {
-                    var parentInstance = pinnedOrSelectedInstance.Parent;
-                    var parentSymbolUi = parentInstance?.GetSymbolUi();
-                    if (parentSymbolUi == null)
-                        return;
-
-                    var instanceChildUi = parentSymbolUi.ChildUis[pinnedOrSelectedInstance.SymbolChildId];
-                    nodeSelection.SetSelection(instanceChildUi, pinnedOrSelectedInstance);
-                    FitViewToSelectionHandling.FitViewToSelection();
+                    ShowInGraph();
                 }
             }
 
@@ -188,6 +165,8 @@ internal sealed class ViewSelectionPinning
                 }
             }
 
+            drawExtraMenuItems?.Invoke();
+
             CustomComponents.SeparatorLine();
             CustomComponents.DrawMenuItem(_showHoveredOutputsId, "Show Hovered Outputs", isEnabled: false, reserveIconColumn: false);
             ImGui.PopStyleVar();
@@ -201,14 +180,39 @@ internal sealed class ViewSelectionPinning
     {
         var firstSelectedInstance = canvas.NodeSelection.GetFirstSelectedInstance();
         PinInstance(firstSelectedInstance, canvas);
-        //_pinnedEvaluationInstancePath = null;
     }
 
-    private void PinSelectionAsEvaluationStart(Instance? instance)
+    /// <summary>
+    /// Selects the instance the Output View shows and frames it in the graph. Shared by the pinning
+    /// menu, its keyboard shortcut and the automatic call after a project opens.
+    /// </summary>
+    public void ShowInGraph()
     {
-        _pinnedEvaluationInstancePath = instance != null
-                                            ? instance.InstancePath
-                                            : [];
+        if (ProjectView.Focused == null)
+            return;
+
+        if (!TryGetPinnedOrSelectedInstance(out var instance, out var projectView))
+            return;
+
+        var parentInstance = instance.Parent;
+        var parentSymbolUi = parentInstance?.GetSymbolUi();
+        if (parentInstance == null || parentSymbolUi == null || !parentSymbolUi.ChildUis.TryGetValue(instance.SymbolChildId, out var childUi))
+            return;
+
+        // The pinned instance can sit in a nested symbol. Selecting it while another composition is
+        // shown would target a node that isn't drawn, so the breadcrumb has to follow first.
+        if (projectView.CompositionInstance?.SymbolChildId != parentInstance.SymbolChildId)
+        {
+            if (!projectView.TrySetCompositionOp(parentInstance.InstancePath))
+                return;
+        }
+
+        projectView.NodeSelection.SetSelection(childUi, instance);
+
+        // Opening a project leaves a "restore saved view" request pending, which is applied one frame
+        // later. Showing an explicit selection has to win over it.
+        projectView.GraphView.Canvas.CancelPendingViewTransition();
+        FitViewToSelectionHandling.FitViewToSelection();
     }
 
     public bool IsPinned => _isPinned;
@@ -282,9 +286,37 @@ internal sealed class ViewSelectionPinning
         }
 
         _pinnedInstancePath = instance != null ? instance.InstancePath : [];
-        _pinnedEvaluationInstancePath = _pinnedInstancePath;
         _pinnedProjectView = projectView;
         _isPinned = true;
+    }
+
+    public bool IsPinnedTo(Instance instance)
+    {
+        return _isPinned && instance.InstancePath.SequenceEqual(_pinnedInstancePath);
+    }
+
+    /// <summary>
+    /// Remembers the current pin before showing another operator for a moment (holding P). <see cref="EndPeek"/>
+    /// brings the remembered pin back, <see cref="CommitPeek"/> keeps what is shown now.
+    /// </summary>
+    public void BeginPeek()
+    {
+        _peekState = new PeekState(_isPinned, _pinnedInstancePath, _pinnedProjectView, _selectedOutputId);
+    }
+
+    public void CommitPeek()
+    {
+        _peekState = null;
+    }
+
+    public void EndPeek()
+    {
+        if (_peekState is not { } state)
+            return;
+
+        (_isPinned, _pinnedInstancePath, _pinnedProjectView, _selectedOutputId)
+            = (state.IsPinned, state.InstancePath, state.ProjectView, state.SelectedOutputId);
+        _peekState = null;
     }
 
     public void Unpin()
@@ -292,20 +324,21 @@ internal sealed class ViewSelectionPinning
         _isPinned = false;
         _pinnedProjectView = null;
         _pinnedInstancePath = [];
-        _pinnedEvaluationInstancePath = [];
-    }
-
-    public bool TryGetPinnedEvaluationInstance(Structure structure, [NotNullWhen(true)] out Instance? instance)
-    {
-        instance = structure.GetInstanceFromIdPath(_pinnedEvaluationInstancePath);
-        return instance != null;
     }
 
     internal void SaveStateTo(Output.OutputWindowState state)
     {
         state.IsPinned = _isPinned;
         state.PinnedOutputId = _selectedOutputId;
-        state.PinnedInstancePath = _isPinned ? _pinnedInstancePath.ToArray() : [];
+        // Synced every frame: copy only when the pinned path actually changed.
+        if (!_isPinned)
+        {
+            state.PinnedInstancePath = [];
+        }
+        else if (!IsSamePath(state.PinnedInstancePath, _pinnedInstancePath))
+        {
+            state.PinnedInstancePath = _pinnedInstancePath.ToArray();
+        }
     }
 
     internal void LoadStateFrom(Output.OutputWindowState state)
@@ -314,14 +347,27 @@ internal sealed class ViewSelectionPinning
         _selectedOutputId = state.PinnedOutputId;
         _pinnedInstancePath = state.PinnedInstancePath;
         _pinnedProjectView = UiModel.ProjectHandling.ProjectView.Focused;
-        _pinnedEvaluationInstancePath = state.PinnedInstancePath; // Same path for now
     }
 
     private bool _isPinned;
+    private PeekState? _peekState;
     private Guid _selectedOutputId; // Empty if default
     private ProjectView? _pinnedProjectView;
+    private static bool IsSamePath(Guid[] stored, IReadOnlyList<Guid> path)
+    {
+        if (stored.Length != path.Count)
+            return false;
+
+        for (var i = 0; i < stored.Length; i++)
+        {
+            if (stored[i] != path[i])
+                return false;
+        }
+
+        return true;
+    }
+
     private IReadOnlyList<Guid> _pinnedInstancePath = [];
-    private IReadOnlyList<Guid> _pinnedEvaluationInstancePath = [];
 
     public ISlot? GetPinnedOrDefaultOutput(List<ISlot> outputs)
     {
@@ -343,8 +389,6 @@ internal sealed class ViewSelectionPinning
 
     private static readonly int _unpinViewId = nameof(_unpinViewId).GetHashCode();
     private static readonly int _pinSelectionToViewId = nameof(_pinSelectionToViewId).GetHashCode();
-    private static readonly int _unpinStartOperatorId = nameof(_unpinStartOperatorId).GetHashCode();
-    private static readonly int _pinAsStartOperatorId = nameof(_pinAsStartOperatorId).GetHashCode();
     private static readonly int _showInGraphId = nameof(_showInGraphId).GetHashCode();
     private static readonly int _showOutputId = nameof(_showOutputId).GetHashCode();
     private static readonly int _showOutputItemBaseId = nameof(_showOutputItemBaseId).GetHashCode();

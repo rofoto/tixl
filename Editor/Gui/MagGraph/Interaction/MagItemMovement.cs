@@ -2,7 +2,10 @@
 
 using System.Diagnostics;
 using ImGuiNET;
+using T3.Core.Output;
+using T3.Editor.Gui.Windows.Output;
 using T3.Core.DataTypes.Vector;
+using T3.Core.Stats;
 using T3.Core.Utils;
 using T3.Core.Operator;
 using T3.Editor.Gui.Interaction;
@@ -63,6 +66,7 @@ internal sealed partial class MagItemMovement
         if (context.MacroCommand != null)
         {
             context.MoveElementsCommand?.StoreCurrentValues();
+            TrySpliceIntoWire(context);
             CompleteSlowGrow(context);
             GrowSectionsToFitDisplacedMembers(context);
             context.CompleteMacroCommand();
@@ -92,7 +96,7 @@ internal sealed partial class MagItemMovement
 
         var io = ImGui.GetIO();
         var speed = io.MouseDelta.Length() / MathF.Max(io.DeltaTime, 0.0001f) / T3Ui.UiScaleFactor;
-        _dampedDragSpeed = MathUtils.Lerp(_dampedDragSpeed, speed, 0.3f);
+        _dampedDragSpeed = MathUtils.Lerp(_dampedDragSpeed, speed, MathUtils.BlendForFrame(0.3f, FrameTiming.VisualDeltaSec));
 
         var symbolUi = context.CompositionInstance.GetSymbolUi();
         if (!symbolUi.Sections.TryGetValue(_slowGrowSectionId, out var section)
@@ -288,11 +292,31 @@ internal sealed partial class MagItemMovement
     /// <summary>
     /// Reset to avoid accidental dragging of previous elements 
     /// </summary>
+    /// <summary>
+    /// Moves selected route points by the offset the dragged operators actually moved, snapping included.
+    /// Called after <see cref="UpdateDragging"/>.
+    /// </summary>
+    internal void UpdateRoutePointsFollowingDrag()
+    {
+        if (_referenceItemForRoutePoints == null || _routePointsFollowingDrag.Count == 0)
+            return;
+
+        var offset = _referenceItemForRoutePoints.PosOnCanvas - _referenceItemStartPosition;
+        foreach (var (routePoint, startPosition) in _routePointsFollowingDrag)
+        {
+            routePoint.PosOnCanvas = startPosition + offset;
+        }
+    }
+
     internal void StopDragOperation()
     {
+        _routePointsFollowingDrag.Clear();
+        _referenceItemForRoutePoints = null;
         _lastAppliedOffset = Vector2.Zero;
         SpliceSets.Clear();
         DraggedItems.Clear();
+        WireSplitConnection = null;
+        _wireSplitCandidate = null;
 
         // If the drag ended without CompleteDragOperation, take the uncommitted
         // slow-grow preview back
@@ -319,7 +343,11 @@ internal sealed partial class MagItemMovement
         _shakeDetector.ResetShaking();
     }
 
-    internal static void SelectActiveItem(GraphUiContext context)
+    /// <summary>
+    /// Applies a click to the selection. With <paramref name="openParametersIfSelected"/>, clicking an already
+    /// selected operator asks for its parameter popup.
+    /// </summary>
+    internal static void SelectActiveItem(GraphUiContext context, bool openParametersIfSelected = false)
     {
         var item = context.ActiveItem;
         if (item == null)
@@ -332,6 +360,14 @@ internal sealed partial class MagItemMovement
             if (append)
             {
                 context.Selector.DeselectNode(item, item.Instance);
+            }
+            else if (item.Instance is IContentSupplier)
+            {
+                OutputWindow.EnterSetupModeForSendOpClick();
+            }
+            else if (openParametersIfSelected && item.Variant == MagGraphItem.Variants.Operator && item.Instance != null)
+            {
+                ParameterPopUp.RequestOpenUnlessDoubleClicked(item.Instance.SymbolChildId);
             }
         }
         else
@@ -387,18 +423,75 @@ internal sealed partial class MagItemMovement
     {
         //Log.Debug("Shake it!");
         Debug.Assert(context.MacroCommand != null);
-        if (_connectionsToDraggedItems.Count == 0)
+
+        // Read the current layout, not the connections collected at drag start: an earlier shake or unsnap in this
+        // drag rebuilt the layout, and those stale connections can point at input lines that no longer exist.
+        var symbol = context.CompositionInstance.Symbol;
+        var hasBorderConnections = false;
+        var outgoingConnections = new List<(MagGraphConnection Connection, int CountBefore)>();
+        foreach (var mc in _layout.MagConnections)
+        {
+            if (mc.IsTemporary || !IsBorderConnection(mc, DraggedItems))
+                continue;
+
+            hasBorderConnections = true;
+            if (DraggedItems.Contains(mc.TargetItem))
+                continue;
+
+            outgoingConnections.Add((mc, CountConnectionsToInput(symbol, mc.AsSymbolConnection())));
+        }
+
+        if (!hasBorderConnections)
             return false;
 
         NodeActions.DisconnectNodes(context.CompositionInstance, DraggedItems.Select(i => i.Selectable).ToList());
 
-        // foreach (var c in _borderConnections)
-        // {
-        //     context.MacroCommand.AddAndExecCommand(new DeleteConnectionCommand(context.CompositionOp.Symbol, c.AsSymbolConnection(), 0));
-        // }
+        CollapseLinesOfShakenOffInputs(context, outgoingConnections);
 
         _layout.FlagStructureAsChanged();
         return true;
+    }
+
+    /// <summary>
+    /// Shifts ops snapped below a target up into the input line that shaking freed, matching a manual disconnect.
+    /// Inputs that <see cref="NodeActions.DisconnectNodes"/> rewired to the shaken op's upstream source keep their line.
+    /// </summary>
+    private void CollapseLinesOfShakenOffInputs(GraphUiContext context, List<(MagGraphConnection Connection, int CountBefore)> outgoingConnections)
+    {
+        var symbol = context.CompositionInstance.Symbol;
+        var collapses = new List<(MagGraphItem TargetItem, float YThreshold)>();
+        foreach (var (mc, countBefore) in outgoingConnections)
+        {
+            if (CountConnectionsToInput(symbol, mc.AsSymbolConnection()) >= countBefore)
+                continue;
+
+            if (!DisconnectedInputWouldCollapseLine(mc))
+                continue;
+
+            var yThreshold = mc.TargetItem.PosOnCanvas.Y + MagGraphItem.GridSize.Y * (mc.InputLineIndex + 0.5f);
+            collapses.Add((mc.TargetItem, yThreshold));
+        }
+
+        // Bottom-up, so lifting a lower line doesn't shift the thresholds of the lines above it
+        collapses.Sort((a, b) => b.YThreshold.CompareTo(a.YThreshold));
+        foreach (var (targetItem, yThreshold) in collapses)
+        {
+            var snappedItems = CollectSnappedItemsBelow(targetItem, yThreshold);
+            snappedItems.ExceptWith(DraggedItems);
+            MoveSnappedItemsVertically(context, snappedItems, yThreshold, -MagGraphItem.GridSize.Y);
+        }
+    }
+
+    private static int CountConnectionsToInput(Symbol symbol, Symbol.Connection connection)
+    {
+        var count = 0;
+        foreach (var c in symbol.Connections)
+        {
+            if (c.TargetParentOrChildId == connection.TargetParentOrChildId && c.TargetSlotId == connection.TargetSlotId)
+                count++;
+        }
+
+        return count;
     }
 
     internal static void UpdateLongPressIndicator(float longTapProgress)
@@ -642,6 +735,28 @@ internal sealed partial class MagItemMovement
         _draggedSelectables = DraggedItems.Select(i => i as ISelectableCanvasObject).ToList();
         if (_draggedSelectables.Count == 0)
             return;
+
+        // Selected route points follow the drag and need their positions in the same undo step.
+        _routePointsFollowingDrag.Clear();
+        _referenceItemForRoutePoints = null;
+        if (_draggedItemsFromSelection)
+        {
+            foreach (var selectable in _context.Selector.Selection)
+            {
+                if (selectable is not ConnectionRoutes.RoutePoint routePoint)
+                    continue;
+
+                _draggedSelectables.Add(routePoint);
+                _routePointsFollowingDrag.Add((routePoint, routePoint.PosOnCanvas));
+            }
+
+            foreach (var item in DraggedItems)
+            {
+                _referenceItemForRoutePoints = item;
+                _referenceItemStartPosition = item.PosOnCanvas;
+                break;
+            }
+        }
         
         var macroCommand = context.StartMacroCommand("Move nodes");
 
@@ -1429,36 +1544,8 @@ internal sealed partial class MagItemMovement
             return false;
         }
 
-        var connectionIntoSplice = new Symbol.Connection(connection.SourceParentOrChildId,
-                                                         connection.SourceOutput.Id,
-                                                         spliceLink.InputItemId,
-                                                         spliceLink.InputId);
-
-        var connectionOutOfSplice = new Symbol.Connection(spliceLink.OutputItemId,
-                                                          spliceLink.OutputId,
-                                                          connection.TargetParentOrChildId,
-                                                          connection.TargetInput.Id);
-
-        if (Structure.CheckForCycle(context.CompositionInstance.Symbol, connectionIntoSplice))
-        {
-            Log.Debug("Sorry, this connection would create a cycle. (2)");
+        if (!TryRewireThroughSplice(context, connection, spliceLink))
             return false;
-        }
-
-        if (Structure.CheckForCycle(context.CompositionInstance.Symbol, connectionOutOfSplice))
-        {
-            Log.Debug("Sorry, this connection would create a cycle. (3)");
-            return false;
-        }
-
-        context.MacroCommand.AddAndExecCommand(new DeleteConnectionCommand(context.CompositionInstance.Symbol,
-                                                                           connection.AsSymbolConnection(),
-                                                                           connection.MultiInputIndex));
-        context.MacroCommand.AddAndExecCommand(new AddConnectionCommand(context.CompositionInstance.Symbol,
-                                                                        connectionIntoSplice, 0));
-
-        context.MacroCommand.AddAndExecCommand(new AddConnectionCommand(context.CompositionInstance.Symbol,
-                                                                        connectionOutOfSplice, connection.MultiInputIndex));
 
         // Move items
         if (spliceLink.Direction == MagGraphItem.Directions.Vertical)
@@ -1491,6 +1578,165 @@ internal sealed partial class MagItemMovement
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Replaces <paramref name="connection"/> with two connections routed through the splice link's input and output.
+    /// </summary>
+    private static bool TryRewireThroughSplice(GraphUiContext context, MagGraphConnection connection, SpliceLink spliceLink)
+    {
+        Debug.Assert(context.MacroCommand != null);
+
+        var connectionIntoSplice = new Symbol.Connection(connection.SourceParentOrChildId,
+                                                         connection.SourceOutput.Id,
+                                                         spliceLink.InputItemId,
+                                                         spliceLink.InputId);
+
+        var connectionOutOfSplice = new Symbol.Connection(spliceLink.OutputItemId,
+                                                          spliceLink.OutputId,
+                                                          connection.TargetParentOrChildId,
+                                                          connection.TargetInput.Id);
+
+        if (Structure.CheckForCycle(context.CompositionInstance.Symbol, connectionIntoSplice))
+        {
+            Log.Debug("Sorry, this connection would create a cycle. (2)");
+            return false;
+        }
+
+        if (Structure.CheckForCycle(context.CompositionInstance.Symbol, connectionOutOfSplice))
+        {
+            Log.Debug("Sorry, this connection would create a cycle. (3)");
+            return false;
+        }
+
+        context.MacroCommand.AddAndExecCommand(new DeleteConnectionCommand(context.CompositionInstance.Symbol,
+                                                                           connection.AsSymbolConnection(),
+                                                                           connection.MultiInputIndex));
+        context.MacroCommand.AddAndExecCommand(new AddConnectionCommand(context.CompositionInstance.Symbol,
+                                                                        connectionIntoSplice, 0));
+
+        context.MacroCommand.AddAndExecCommand(new AddConnectionCommand(context.CompositionInstance.Symbol,
+                                                                        connectionOutOfSplice, connection.MultiInputIndex));
+        return true;
+    }
+
+    /// <summary>
+    /// Called while drawing a wire that the mouse pointer hovers during a drag. The wire closest to the pointer
+    /// becomes the split target if the dragged items can be spliced into it.
+    /// </summary>
+    internal void RegisterWireSplitCandidate(MagGraphConnection connection, Color color, Vector2 positionOnScreen)
+    {
+        if (_snapping.IsSnapped
+            || DraggedItems.Contains(connection.SourceItem)
+            || DraggedItems.Contains(connection.TargetItem))
+            return;
+
+        var distance = Vector2.Distance(positionOnScreen, ImGui.GetMousePos());
+        if (distance >= _wireSplitCandidateDistance)
+            return;
+
+        var spliceLink = FindSpliceLinkForWire(connection.Type);
+        if (spliceLink == null)
+            return;
+
+        _wireSplitCandidate = connection;
+        _wireSplitCandidateDistance = distance;
+        _wireSplitCandidateLink = spliceLink;
+        _wireSplitCandidatePosOnScreen = positionOnScreen;
+        _wireSplitCandidateColor = color;
+    }
+
+    /// <summary>
+    /// Promotes the split target found while drawing this frame's connections and marks the split point.
+    /// </summary>
+    internal void UpdateWireSplitIndicator(ImDrawListPtr drawList)
+    {
+        WireSplitConnection = _wireSplitCandidate;
+        _wireSplitLink = _wireSplitCandidateLink;
+        _wireSplitCandidate = null;
+        _wireSplitCandidateLink = null;
+        _wireSplitCandidateDistance = float.PositiveInfinity;
+
+        if (WireSplitConnection == null)
+            return;
+
+        drawList.AddCircleFilled(_wireSplitCandidatePosOnScreen, 5 * T3Ui.UiScaleFactor, _wireSplitCandidateColor, 12);
+    }
+
+    private void TrySpliceIntoWire(GraphUiContext context)
+    {
+        if (WireSplitConnection == null || _wireSplitLink == null || _snapping.IsSnapped)
+            return;
+
+        TryRewireThroughSplice(context, WireSplitConnection, _wireSplitLink);
+        WireSplitConnection = null;
+        _wireSplitLink = null;
+    }
+
+    /// <summary>
+    /// Wires can't be spliced into an input that is already connected. Horizontal links are preferred, because they
+    /// match the left-to-right flow of a wire.
+    /// </summary>
+    private SpliceLink? FindSpliceLinkForWire(Type connectionType)
+    {
+        SpliceLink? bestLink = null;
+        foreach (var spliceLink in SpliceSets)
+        {
+            if (spliceLink.Type != connectionType || IsInputConnected(spliceLink.InputItemId, spliceLink.InputId))
+                continue;
+
+            if (spliceLink.Direction == MagGraphItem.Directions.Horizontal)
+                return spliceLink;
+
+            bestLink ??= spliceLink;
+        }
+
+        return bestLink;
+    }
+
+    private bool IsInputConnected(Guid itemId, Guid inputId)
+    {
+        if (!_layout.Items.TryGetValue(itemId, out var item) || item.Instance == null)
+            return true;
+
+        foreach (var input in item.Instance.Inputs)
+        {
+            if (input.Id == inputId)
+                return input.HasInputConnections;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// An additional output gets a row appended to the bottom of its operator once it is connected.
+    /// Call this when connecting such an output, so the items snapped below make room for that row
+    /// instead of being overlapped by it.
+    /// </summary>
+    internal static void MakeRoomForRevealedOutputRow(GraphUiContext context, MagGraphItem sourceItem, Guid outputId)
+    {
+        var instance = sourceItem.Instance;
+        if (sourceItem.Variant != MagGraphItem.Variants.Operator || instance == null)
+            return;
+
+        var isHidden = false;
+        foreach (var outputIndex in sourceItem.HiddenOutputIndices)
+        {
+            if (outputIndex < instance.Outputs.Count && instance.Outputs[outputIndex].Id == outputId)
+            {
+                isHidden = true;
+                break;
+            }
+        }
+
+        if (!isHidden)
+            return;
+
+        var yThreshold = sourceItem.PosOnCanvas.Y + sourceItem.Size.Y - MagGraphItem.GridSize.Y / 2;
+        MoveSnappedItemsVertically(context,
+                                   CollectSnappedItemsBelow(sourceItem, yThreshold),
+                                   yThreshold,
+                                   MagGraphItem.GridSize.Y);
     }
 
     /// <summary>
@@ -1542,7 +1788,43 @@ internal sealed partial class MagItemMovement
         MoveItems(context, movableItems, new Vector2(xDistance,0));
     }
 
-    private static void MoveItems(GraphUiContext context, IEnumerable<MagGraphItem> movableItems, Vector2 offset)
+    /// <summary>
+    /// Creates and applies a command to move the items above <paramref name="yThreshold"/>, leaving the items below in place
+    /// </summary>
+    public static void MoveSnappedItemsAbove(GraphUiContext context, HashSet<MagGraphItem> snappedItems, float yThreshold, float yDistance)
+    {
+        var movableItems = new List<MagGraphItem>();
+        foreach (var otherItem in snappedItems)
+        {
+            if (otherItem.PosOnCanvas.Y < yThreshold)
+                movableItems.Add(otherItem);
+        }
+
+        if (movableItems.Count == 0)
+            return;
+
+        MoveItems(context, movableItems, new Vector2(0, yDistance));
+    }
+
+    /// <summary>
+    /// Creates and applies a command to move the items left of <paramref name="xThreshold"/>, leaving the items right of it in place
+    /// </summary>
+    public static void MoveSnappedItemsLeftOf(GraphUiContext context, HashSet<MagGraphItem> snappedItems, float xThreshold, float xDistance)
+    {
+        var movableItems = new List<MagGraphItem>();
+        foreach (var otherItem in snappedItems)
+        {
+            if (otherItem.PosOnCanvas.X < xThreshold)
+                movableItems.Add(otherItem);
+        }
+
+        if (movableItems.Count == 0)
+            return;
+
+        MoveItems(context, movableItems, new Vector2(xDistance, 0));
+    }
+
+    internal static void MoveItems(GraphUiContext context, IEnumerable<MagGraphItem> movableItems, Vector2 offset)
     {
         Debug.Assert(context.MacroCommand != null);
         
@@ -1671,6 +1953,47 @@ internal sealed partial class MagItemMovement
         }
     }
 
+    /// <summary>
+    /// Collects the items snapped to <paramref name="rootItem"/> that lie below <paramref name="yThreshold"/>,
+    /// walking only through items that are below it themselves. Unlike filtering <see cref="CollectSnappedItems(MagGraphItem, HashSet{MagGraphItem}?, bool, int)"/>
+    /// by position, this skips stacks that hang below an upstream neighbour, which would otherwise be torn off it.
+    /// The root itself is never included.
+    /// </summary>
+    public static HashSet<MagGraphItem> CollectSnappedItemsBelow(MagGraphItem rootItem, float yThreshold)
+    {
+        var set = new HashSet<MagGraphItem>();
+        Visit(rootItem);
+        set.Remove(rootItem);
+        return set;
+
+        void Visit(MagGraphItem item)
+        {
+            for (var index = 0; index < item.InputLines.Length; index++)
+            {
+                var c = item.InputLines[index].ConnectionIn;
+                if (c != null && c.IsSnapped && !c.IsTemporary)
+                    TryAdd(c.SourceItem);
+            }
+
+            for (var index = 0; index < item.OutputLines.Length; index++)
+            {
+                foreach (var c in item.OutputLines[index].ConnectionsOut)
+                {
+                    if (c.IsSnapped)
+                        TryAdd(c.TargetItem);
+                }
+            }
+        }
+
+        void TryAdd(MagGraphItem item)
+        {
+            if (item == rootItem || item.PosOnCanvas.Y <= yThreshold || !set.Add(item))
+                return;
+
+            Visit(item);
+        }
+    }
+
     public static HashSet<MagGraphItem> CollectSnappedItems(IEnumerable<MagGraphItem> rootItems)
     {
         var set = new HashSet<MagGraphItem>();
@@ -1726,6 +2049,15 @@ internal sealed partial class MagItemMovement
 
     internal readonly List<SpliceLink> SpliceSets = [];
 
+    /** The wire the dragged items get spliced into when dropped, as found while drawing the last frame. */
+    internal MagGraphConnection? WireSplitConnection;
+    private SpliceLink? _wireSplitLink;
+    private MagGraphConnection? _wireSplitCandidate;
+    private SpliceLink? _wireSplitCandidateLink;
+    private float _wireSplitCandidateDistance = float.PositiveInfinity;
+    private Vector2 _wireSplitCandidatePosOnScreen;
+    private Color _wireSplitCandidateColor;
+
     private Vector2 _lastAppliedOffset;
     private const float SnapThreshold = 30;
     
@@ -1746,6 +2078,9 @@ internal sealed partial class MagItemMovement
 
     internal readonly HashSet<MagGraphItem> DraggedItems = [];
     private bool _draggedItemsFromSelection;
+    private readonly List<(ConnectionRoutes.RoutePoint Point, Vector2 StartPosition)> _routePointsFollowingDrag = [];
+    private MagGraphItem? _referenceItemForRoutePoints;
+    private Vector2 _referenceItemStartPosition;
     private List<ISelectableCanvasObject> _draggedSelectables = [];
 
     /// <summary>

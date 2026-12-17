@@ -67,14 +67,15 @@ cbuffer CustomParams : register(b5)
 }
 
 
-cbuffer Params : register(b6)
+cbuffer FloatParams : register(b6)
 {
     /*{FLOAT_PARAMS}*/
 }
 
 struct psInput
 {
-    float2 texCoord : TEXCOORD;
+    float2 texCoord : TEXCOORD0;
+    float2 texCoord2 : TEXCOORD1;
     float4 pixelPosition : SV_POSITION;
     float3 worldPosition : POSITION;
     float3x3 tbnToWorld : TBASIS;
@@ -87,6 +88,9 @@ struct psOutput
 {
     float4 Color : SV_Target0;
     float4 Normal : SV_Target1;
+    float4 Velocity : SV_Target2;
+    float4 BaseColor : SV_Target3;
+    float4 Material : SV_Target4;
 };
 
 sampler WrappedSampler : register(s0);
@@ -112,7 +116,7 @@ Texture2D<float4> Image : register(t10);
 psInput vsMain(uint id
                : SV_VertexID)
 {
-    psInput output;
+    psInput output=(psInput)0;
 
     uint faceCount, meshStride;
     FaceIndices.GetDimensions(faceCount, meshStride);
@@ -154,7 +158,7 @@ psInput vsMain(uint id
     // Texture Coordinates
     float2 uv = vertex.TexCoord;    
     output.texCoord = float2(uv.x, 1 - uv.y);
-
+    output.texCoord2 = float2( vertex.TexCoord2.x, 1 - vertex.TexCoord2.y );
     // Pass tangent space basis vectors (for normal mapping).
     float3x3 TBN = float3x3(vertex.Tangent, vertex.Bitangent, vertex.Normal);
     TBN = mul(TBN, (float3x3)orientationMatrix);
@@ -165,7 +169,7 @@ psInput vsMain(uint id
         normalize(TBN._m10_m11_m12),
         normalize(TBN._m20_m21_m22));
 
-    output.worldPosition = mul(posInObject, ObjectToWorld);
+    output.worldPosition = mul(posInObject, ObjectToWorld).xyz;
 
     // Fog
     if (FogDistance > 0)
@@ -212,6 +216,9 @@ float GetDistance(float3 p3)
 
 #include "shared/pbr-render.hlsl"
 
+/** Set by psMain. Back faces of meshes drawn without culling need their normal flipped to face the viewer. */
+static bool IsFrontFacing = true;
+
 float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
 {
     float3 N;
@@ -241,11 +248,15 @@ float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
         float4 normalMap = NormalMap.Sample(WrappedSampler, pin.texCoord);
         N = normalize(2.0 * normalMap.rgb - 1.0);
         N = normalize(mul(N, tbnToWorld));
+
+        // The flat shading branch derives its normal from screen-space derivatives, which already faces the viewer.
+        if (!IsFrontFacing)
+            N = -N;
     }
     return N;
 }
 
-inline float3 AdjustRoughnessForSpecularAA(float baseRoughness)
+inline float AdjustRoughnessForSpecularAA(float baseRoughness)
 {
     // --- Specular anti-aliasing ---
     // Compute normal variance using screen-space derivatives and increase roughness accordingly.
@@ -288,8 +299,9 @@ void SetupFrag(psInput pin) {
     frag.Lo = normalize(eyePosition.xyz - frag.worldPosition);
 }
 
-psOutput psMain(psInput pin) : SV_TARGET
+psOutput psMain(psInput pin, bool isFrontFace : SV_IsFrontFace) : SV_TARGET
 {
+    IsFrontFacing = isFrontFace;
     psOutput output;
     float4 c=float4(1,1,1,1);
 
@@ -310,6 +322,8 @@ psOutput psMain(psInput pin) : SV_TARGET
     output.Color = c;
     // Output to normal buffer (SV_Target1)
     output.Normal = float4(worldNormal, 1.0);
+    output.Velocity = 0; // Motion of custom vertex code is unknown; the shader compiler numbers outputs by order, so slot 2 must exist.
+    GetMaterialTargets(1, 1, output.BaseColor, output.Material);
     
     return output;
 

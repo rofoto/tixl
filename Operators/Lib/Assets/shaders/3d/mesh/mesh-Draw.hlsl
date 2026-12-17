@@ -2,6 +2,7 @@
 #include "shared/quat-functions.hlsl"
 #include "shared/point-light.hlsl"
 #include "shared/pbr.hlsl"
+#include "shared/velocity-functions.hlsl"
 
 cbuffer Transforms : register(b0)
 {
@@ -48,10 +49,38 @@ cbuffer PbrParams : register(b4)
     float Metal;
 }
 
-cbuffer Params : register(b5)
+cbuffer FloatParams : register(b5)
 {
     /*{FLOAT_PARAMS}*/
 }
+
+/** Last frame's transforms of this draw, for the velocity target. Unbound (all 0) in [DrawScene]. */
+cbuffer PreviousTransforms : register(b6)
+{
+    float4x4 PrevCameraToClipSpace;
+    float4x4 PrevClipSpaceToCamera;
+    float4x4 PrevWorldToCamera;
+    float4x4 PrevCameraToWorld;
+    float4x4 PrevWorldToClipSpace;
+    float4x4 PrevClipSpaceToWorld;
+    float4x4 PrevObjectToWorld;
+    float4x4 PrevWorldToObject;
+    float4x4 PrevObjectToCamera;
+    float4x4 PrevObjectToClipSpace;
+};
+
+/** Set by [SetShadow] for the draws inside it. Elsewhere all 0, so the transparent ShadowColor skips the lookup. */
+cbuffer ShadowParams : register(b7)
+{
+    float4x4 WorldToLightClipSpace;
+    float4 ShadowColor; // Alpha is the strength
+    float ShadowBias;
+    float ShadowNormalOffset; // In shadow map texels
+    float ShadowTexelSizePerW;
+    float ShadowSpotCosInner;
+    float ShadowSpotCosOuter; // Below -1 when the shadow doesn't come from a spot light
+    float ShadowTanHalfFieldOfView;
+};
 
 struct psInput
 {
@@ -61,12 +90,17 @@ struct psInput
     float3x3 tbnToWorld : TBASIS;
     float3 colorRGB : COLOR;
     float fog : VPOS;
+    float4 clipPosition : CLIP_POSITION;
+    float4 previousClipPosition : PREVIOUS_CLIP_POSITION;
 };
 
 struct psOutput
 {
     float4 Color : SV_Target0;
     float4 Normal : SV_Target1;
+    float4 Velocity : SV_Target2;
+    float4 BaseColor : SV_Target3;
+    float4 Material : SV_Target4;
 };
 
 sampler WrappedSampler : register(s0);
@@ -83,6 +117,7 @@ Texture2D<float4> NormalMap : register(t5);
 
 TextureCube<float4> PrefilteredSpecular : register(t6);
 Texture2D<float4> BRDFLookup : register(t7);
+Texture2D<float> ShadowMap : register(t8);
 
 psInput vsMain(uint id : SV_VertexID)
 {
@@ -97,6 +132,8 @@ psInput vsMain(uint id : SV_VertexID)
 
     float4 posInClipSpace = mul(posInObject, ObjectToClipSpace);
     output.pixelPosition = posInClipSpace;
+    output.clipPosition = posInClipSpace;
+    output.previousClipPosition = mul(posInObject, PrevObjectToClipSpace);
 
     float2 uv = vertex.TexCoord;
     output.texCoord = float2(uv.x, 1 - uv.y);
@@ -129,7 +166,7 @@ psInput vsMain(uint id : SV_VertexID)
 /*{GLOBALS}*/
 
 //=== Additional Resources ==========================================
-/*{RESOURCES(t8)}*/
+/*{RESOURCES(t9)}*/
 
 //=== Field functions ===============================================
 /*{FIELD_FUNCTIONS}*/
@@ -154,7 +191,11 @@ float GetDistance(float3 p3)
 }
 //===================================================================
 
+#include "shared/shadow-receive.hlsl"
 #include "shared/pbr-render.hlsl"
+
+/** Set by psMain. Back faces of meshes drawn without culling need their normal flipped to face the viewer. */
+static bool IsFrontFacing = true;
 
 float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
 {
@@ -185,11 +226,15 @@ float3 ComputeNormal(psInput pin, float3x3 tbnToWorld)
         float4 normalMap = NormalMap.Sample(WrappedSampler, pin.texCoord);
         N = normalize(2.0 * normalMap.rgb - 1.0);
         N = normalize(mul(N, tbnToWorld));
+
+        // The flat shading branch derives its normal from screen-space derivatives, which already faces the viewer.
+        if (!IsFrontFacing)
+            N = -N;
     }
     return N;
 }
 
-inline float3 AdjustRoughnessForSpecularAA(float baseRoughness)
+inline float AdjustRoughnessForSpecularAA(float baseRoughness)
 {
  // --- Specular anti-aliasing ---
     // Compute normal variance using screen-space derivatives and increase roughness accordingly.
@@ -205,8 +250,9 @@ inline float3 AdjustRoughnessForSpecularAA(float baseRoughness)
     return saturate(adjustedR);
 }
 
-psOutput psMain(psInput pin) : SV_TARGET
+psOutput psMain(psInput pin, bool isFrontFace : SV_IsFrontFace)
 {
+    IsFrontFacing = isFrontFace;
     psOutput output;
     
     float4 roughnessMetallicOcclusion = RSMOMap.Sample(WrappedSampler, pin.texCoord);
@@ -229,7 +275,8 @@ psOutput psMain(psInput pin) : SV_TARGET
 
     float4 litColor = ComputePbr();
 
-    litColor.rgba *= GetField(float4(pin.worldPosition.xyz, 0)).rgba;
+    float4 fieldColor = GetField(float4(pin.worldPosition.xyz, 0));
+    litColor.rgba *= fieldColor;
     
     // Alpha testing
     if (AlphaCutOff > 0 && litColor.a < AlphaCutOff)
@@ -242,6 +289,8 @@ psOutput psMain(psInput pin) : SV_TARGET
     output.Color = litColor;
     // Output to normal buffer (SV_Target1)
     output.Normal = float4(worldNormal, 1.0);
+    output.Velocity = EncodeVelocity(pin.clipPosition, pin.previousClipPosition, CameraToClipSpace, PrevCameraToClipSpace);
+    GetMaterialTargets(fieldColor.rgb, 1, output.BaseColor, output.Material);
     
     return output;
 }

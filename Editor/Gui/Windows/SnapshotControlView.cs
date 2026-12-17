@@ -6,6 +6,7 @@ using T3.Core.Operator.Slots;
 using T3.Core.Utils;
 using T3.Editor.Gui.Input;
 using T3.Editor.Gui.Interaction;
+using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.Interaction.Variations;
 using T3.Editor.Gui.Interaction.Variations.Model;
 using T3.Editor.Gui.Styling;
@@ -214,6 +215,8 @@ internal sealed class SnapshotControlView
         if (!ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
             return;
 
+        KeyActionHandling.ClaimArrowKeys();
+
         var drawList = ImGui.GetWindowDrawList();
         var min = ImGui.GetWindowPos();
         drawList.AddRect(min, min + ImGui.GetWindowSize(), UiColors.ForegroundFull.Fade(0.2f));
@@ -232,8 +235,8 @@ internal sealed class SnapshotControlView
         }
         else if (selectedSnapshot != null && (ImGui.IsKeyPressed(ImGuiKey.Enter) || ImGui.IsKeyPressed(ImGuiKey.KeypadEnter)))
         {
-            // Safe here: the control view only shows when nothing is selected in the graph, so this
-            // can't collide with the graph's own Enter-to-rename.
+            // Safe here: this handler requires the parameter window to be focused, so it can't
+            // collide with the graph's own Enter-to-rename.
             StartRenaming(selectedSnapshot);
         }
     }
@@ -434,6 +437,30 @@ internal sealed class SnapshotControlView
 
             if (CustomComponents.DrawMenuItem(_updateThumbnailActionId, Icon.Refresh, "Update Thumbnail", isEnabled: selectedSnapshot != null, reserveCheckmarkColumn: false))
                 VariationThumbnailRenderer.RequestRender(pool, composition, selectedSnapshot!.Id, toFile: true);
+
+            CustomComponents.SeparatorLine();
+
+            if (CustomComponents.DrawMenuItem(_removeUnchangingActionId, Icon.None, "Remove Unchanging Parameters", isEnabled: _snapshots.Count > 1, reserveCheckmarkColumn: false))
+            {
+                var removedCount = VariationHandling.RemoveUnchangingParametersFromSnapshots(composition.GetSymbolUi());
+                Log.Info(removedCount > 0
+                             ? $"Removed {removedCount} parameters from snapshot control that were the same in all snapshots."
+                             : "Every controlled parameter differs between snapshots - nothing removed.");
+                _modificationCheck.Invalidate();
+            }
+
+            CustomComponents.TooltipForLastItem("Disables snapshot control for parameters whose value is the same in all snapshots. Undoable.");
+
+            if (CustomComponents.DrawMenuItem(_removeConnectedActionId, Icon.None, "Remove Connected Parameters", reserveCheckmarkColumn: false))
+            {
+                var removedCount = VariationHandling.RemoveConnectedParametersFromSnapshots(composition.GetSymbolUi());
+                Log.Info(removedCount > 0
+                             ? $"Removed {removedCount} connected parameters from snapshot control."
+                             : "No controlled parameter has an incoming connection - nothing removed.");
+                _modificationCheck.Invalidate();
+            }
+
+            CustomComponents.TooltipForLastItem("Disables snapshot control for parameters driven by an incoming connection. Undoable.");
 
             CustomComponents.SeparatorLine();
 
@@ -935,7 +962,11 @@ internal sealed class SnapshotControlView
 
         ImGui.SetCursorScreenPos(new Vector2(valueMax.X + 2 * scale, valueMin.Y));
 
-        if (CustomComponents.IconButton(Icon.Settings2, new Vector2(buttonSize, buttonSize), CustomComponents.ButtonStates.Default))
+        // Shares the row's ID scope with the edit control, which may draw the same icon button (e.g. the gradient options).
+        ImGui.PushID("paramActions");
+        var actionsClicked = CustomComponents.IconButton(Icon.Settings2, new Vector2(buttonSize, buttonSize), CustomComponents.ButtonStates.Default);
+        ImGui.PopID();
+        if (actionsClicked)
             ImGui.OpenPopup(ParameterActionPopupId);
 
         CustomComponents.TooltipForLastItem("Parameter actions");
@@ -1361,6 +1392,8 @@ internal sealed class SnapshotControlView
     private static SnapshotMenuContext? _activeSnapshotMenuContext;
     private static readonly int _renameActionId = "snapshotRename".GetHashCode();
     private static readonly int _updateThumbnailActionId = "snapshotUpdateThumbnail".GetHashCode();
+    private static readonly int _removeUnchangingActionId = "snapshotRemoveUnchanging".GetHashCode();
+    private static readonly int _removeConnectedActionId = "snapshotRemoveConnected".GetHashCode();
     private static readonly int _removeActionId = "snapshotRemove".GetHashCode();
 
     private readonly ModificationCheck _modificationCheck = new();

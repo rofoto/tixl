@@ -3,15 +3,13 @@ using System;
 using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Runtime.InteropServices;
-using SharpDX;
-using SharpDX.Direct3D;
-using SharpDX.Direct3D11;
-using SharpDX.DXGI;
-using SharpDX.Mathematics.Interop;
+using T3.Graphics.Compat;
+using T3.Graphics;
+using System.Numerics;
 using T3.Core.Logging;
 using T3.Core.Operator.Slots;
-using Buffer = SharpDX.Direct3D11.Buffer;
-using Device = SharpDX.Direct3D11.Device;
+using Buffer = T3.Graphics.Compat.Buffer;
+using Device = T3.Graphics.Compat.Device;
 using Texture2D = T3.Core.DataTypes.Texture2D;
 
 namespace T3.Core.Resource;
@@ -35,7 +33,7 @@ public static partial class ResourceManager
                                   MipLodBias = 0.0f,
                                   MaximumAnisotropy = 1,
                                   ComparisonFunction = Comparison.Never,
-                                  BorderColor = new RawColor4(1.0f, 1.0f, 1.0f, 1.0f),
+                                  BorderColor = new Vector4(1.0f, 1.0f, 1.0f, 1.0f),
                                   MinimumLod = -Single.MaxValue,
                                   MaximumLod = Single.MaxValue,
                               };
@@ -85,9 +83,13 @@ public static partial class ResourceManager
         {
             if ((buffer.Description.OptionFlags & ResourceOptionFlags.BufferStructured) == 0)
             {
-                // Log.Warning($"{nameof(SrvFromStructuredBuffer)} - input buffer is not structured, skipping SRV creation.");
                 return;
             }
+            
+            if ((buffer.Description.BindFlags & BindFlags.UnorderedAccess) == 0 )
+            {
+                return;
+            }            
 
             var elementCount = buffer.Description.SizeInBytes / buffer.Description.StructureByteStride;
             if (uav != null && !uav.IsDisposed && IsViewOf(uav, buffer)
@@ -119,10 +121,13 @@ public static partial class ResourceManager
     /// objects until their inputs change, so recreating a view on every data upload would
     /// hand them a disposed view whenever the producer re-ran unnoticed.
     /// </summary>
+    /// <remarks>
+    /// Compares the wrapper, not <see cref="Resource.NativePointer"/>: that is zero on non-COM backends, and the
+    /// view's <see cref="ResourceView.Resource"/> is the shared object itself, so it must not be disposed here.
+    /// </remarks>
     private static bool IsViewOf(ResourceView view, Buffer buffer)
     {
-        using var resource = view.Resource;
-        return resource.NativePointer == buffer.NativePointer;
+        return ReferenceEquals(view.Resource, buffer);
     }
 
     public static void CreateStructuredBufferSrv(Buffer? buffer, ref ShaderResourceView? srv)
@@ -300,13 +305,13 @@ public static partial class ResourceManager
     /// <summary>
     /// Uploads <paramref name="value"/> into <paramref name="buffer"/> as a const buffer update.
     /// Allocation-free: takes the address of the local stack value via <c>&amp;value</c> and hands it
-    /// to <c>UpdateSubresource</c> through a <see cref="SharpDX.DataBox"/> (struct, no heap alloc).
-    /// The previous implementation allocated a <c>SharpDX.DataStream</c> per call (managed wrapper +
+    /// to <c>UpdateSubresource</c> through a <see cref="T3.Graphics.Compat.DataBox"/> (struct, no heap alloc).
+    /// The previous implementation allocated a <c>T3.Graphics.Compat.DataStream</c> per call (managed wrapper +
     /// unmanaged buffer via Marshal.AllocHGlobal), which dominated [Loop] iteration cost.
     /// </summary>
     public static unsafe void UpdateConstBuffer<T>(T value, Buffer buffer) where T : unmanaged
     {
-        Device.ImmediateContext.UpdateSubresource(new SharpDX.DataBox((IntPtr)(&value), 0, 0), buffer);
+        Device.ImmediateContext.UpdateSubresource(new T3.Graphics.Compat.DataBox((IntPtr)(&value), 0, 0), buffer);
     }
 
     public static SamplerState DefaultSamplerState { get; private set; } = null!;

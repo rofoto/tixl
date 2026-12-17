@@ -3,24 +3,30 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ImGuiNET;
-using SharpDX.D3DCompiler;
-using SharpDX.Direct3D11;
-using SharpDX.DXGI;
-using SharpDX.Mathematics.Interop;
+using T3.Core.Animation;
+using T3.Graphics.Compat;
+using T3.Graphics;
+using System.Numerics;
+using T3.Editor.Gui.Windows.OutputSetup;
 using T3.Core.Operator.Slots;
 using T3.Core.Rendering;
 using T3.Core.Resource;
 using T3.Core.SystemUi;
 using T3.Editor.App;
 using T3.Editor.Gui;
+using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.Gui.Windows;
 using T3.Editor.Gui.Windows.Analyze;
+using T3.Editor.Gui.Windows.Layouts;
+using T3.Editor.Gui.Windows.Output;
 using T3.Editor.SystemUi;
+using T3.Editor.UiModel.ProjectHandling;
 using T3.SystemUi;
-using Buffer = SharpDX.Direct3D11.Buffer;
-using Device = SharpDX.Direct3D11.Device;
+using Buffer = T3.Graphics.Compat.Buffer;
+using Device = T3.Graphics.Compat.Device;
 using Vector2 = System.Numerics.Vector2;
+using ShaderCompiler = T3.Core.Resource.ShaderCompiling.ShaderCompiler;
 
 namespace T3.Editor.UiContentDrawing;
 
@@ -31,7 +37,7 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 {
     private IntPtr _imguiContext;
     private object _contextLock;
-    private readonly ShaderResourceView _customImageView = new ShaderResourceView(IntPtr.Zero);
+    private ShaderResourceView? _customImageView;
 
     #region Init
     public void Initialize(Device device, int width, int height, object contextLock, out IntPtr imguiContext)
@@ -75,6 +81,11 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                              | ImGuiBackendFlags.RendererHasVtxOffset;
             io.ConfigFlags |= ImGuiConfigFlags.DockingEnable;
 
+            // SdlKeyMap already turns Cmd into Ctrl on macOS; ImGui's own swap would turn it back.
+            io.ConfigMacOSXBehaviors = false;
+            SdlImGuiInput.InstallClipboard();
+            SdlImGuiInput.InstallGestures();
+
             // ImGui 1.91 error-recovery: stack imbalances (Push/Pop, Begin/End, etc.)
             // are auto-fixed and logged. Recoverable errors appear as:
             //   - Red warning bar in the editor (ConfigErrorRecoveryEnableTooltip)
@@ -110,82 +121,73 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         if (Program.IsShuttingDown)
             return;
 
-        // Frame-pacing wait via DXGI's FrameLatencyWaitableObject. Must run *before* any other
-        // per-frame work so the loop is locked to the swap chain's signalled cadence rather than
-        // queueing up speculatively. No-op if the waitable wasn't enabled at swap-chain creation.
-        ProgramWindows.Main.WaitForFrameLatency();
+        // The frame-latency wait already happened in the render loop, before this frame's input was read.
+        StallWatchdog.NotifyFrameStarted();
 
+        // Vulkan records a frame into one command buffer and submits it after the swap chains are presented;
+        // under D3D11 the bracket costs nothing.
+        var device = Program.Device!;
+        device.BeginFrame();
+        try
+        {
+            RenderFrame();
+        }
+        finally
+        {
+            device.EndFrame();
+        }
+    }
+
+    private void RenderFrame()
+    {
         lock (_contextLock)
         {
             ImGui.SetCurrentContext(_imguiContext);
             UiContentUpdate.SetupResourcesAndFontsWithScaling();
 
-            if (ProgramWindows.Main.IsMinimized && UserSettings.Config.SuspendRenderingWhenHidden)
+            // Playback and display-bound outputs are only evaluated by these frames: suspending them would
+            // leave audio streams running past their clip ends and freeze the outputs on other displays.
+            var isIdle = Playback.Current.PlaybackSpeed == 0
+                         && OutputWindowHandling.Presenting.Count == 0;
+            if (ProgramWindows.Main.IsMinimized && UserSettings.Config.SuspendRenderingWhenHidden && isIdle)
             {
                 Thread.Sleep(100);
                 return;
             }
 
             UiContentUpdate.TakeMeasurement();
+            T3Metrics.RecordFrameInterval();
+            GpuFrameTimer.BeginFrame();
             ImGui.GetIO().DisplaySize = ProgramWindows.Main.Size;
 
             ProgramWindows.HandleFullscreenToggle();
 
             DirtyFlag.IncrementGlobalTicks();
-            T3Metrics.UiRenderingStarted();
+            T3Metrics.CpuFrameStarted();
 
             if (!string.IsNullOrEmpty(Program.NewImGuiLayoutDefinition))
             {
-                ImGui.LoadIniSettingsFromMemory(Program.NewImGuiLayoutDefinition);
+                ImGui.LoadIniSettingsFromMemory(LayoutHandling.FitImGuiLayoutToDockSpace(Program.NewImGuiLayoutDefinition));
                 Program.NewImGuiLayoutDefinition = string.Empty;
             }
 
+            // Release any modifier whose key-up we never saw (Alt+Tab between the main and output windows is
+            // the usual culprit) before it can strand canvas interaction for the whole frame.
+            SdlImGuiInput.ReconcileStuckModifiers();
+
             ImGui.NewFrame();
 
-            // Render 2nd view
-            ProgramWindows.Viewer.SetVisible(T3Ui.ShowSecondaryRenderWindow);
+            // Publish the focused project's setup for operators, then keep the content-source list in
+            // step with the live send ops — both independent of which windows are open.
+            OutputSetupHandling.UpdateFrame();
+            ContentSourceSync.UpdateFrame();
 
-            if (T3Ui.ShowSecondaryRenderWindow)
-            {
-                var viewer = ProgramWindows.Viewer;
-                ProgramWindows.Viewer.PrepareRenderingFrame();
+            // Drive projection-mapping outputs: renders each bound output's composite every frame
+            // (so its content evaluates even when nothing shows it) and hands it to that output's
+            // display window. Must run before the output windows' back buffers are bound below.
+            OutputPresentation.UpdatePresentation();
 
-                ProgramWindows.SetVertexShader(SharedResources.FullScreenVertexShaderResource);
-                ProgramWindows.SetPixelShader(SharedResources.FullScreenPixelShaderResource);
-
-                if (UserSettings.Config.MirrorUiOnSecondView)
-                {
-                    ProgramWindows.RebuildUiCopyTextureIfRequired();
-                    ProgramWindows.CopyUiContentToShareTexture();
-
-                    if (ProgramWindows.UiCopyTextureSrv != null && !ProgramWindows.UiCopyTextureSrv.IsDisposed)
-                    {
-                        ProgramWindows.SetRasterizerState(SharedResources.ViewWindowRasterizerState);
-                        ProgramWindows.SetPixelShaderSRV(ProgramWindows.UiCopyTextureSrv);
-                        ProgramWindows.DrawTextureToSecondaryRenderOutput();
-                    }
-                }
-                else
-                {
-                    if (viewer.Texture is { IsDisposed: false })
-                    {
-                        if (_viewWindowBackgroundSrv == null ||
-                            _viewWindowBackgroundSrv.Resource.NativePointer != viewer.Texture.NativePointer)
-                        {
-                            _viewWindowBackgroundSrv?.Dispose();
-                            _viewWindowBackgroundSrv = new ShaderResourceView(Program.Device, viewer.Texture);
-                        }
-
-                        ProgramWindows.SetRasterizerState(SharedResources.ViewWindowRasterizerState);
-                        ProgramWindows.SetPixelShaderSRV(_viewWindowBackgroundSrv);
-                        ProgramWindows.DrawTextureToSecondaryRenderOutput();
-                    }
-                    else
-                    {
-                        Log.Debug($"Null {nameof(ShaderResourceView)} for 2nd render view");
-                    }
-                }
-            }
+            DrawOutputWindows();
 
             ProgramWindows.Main.PrepareRenderingFrame();
 
@@ -193,10 +195,16 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
             try
             {
                 T3Ui.ProcessFrame();
+                ProgramWindows.Main.SyncTitleBarColor(UiColors.BackgroundGaps);
                 ProgramWindows.RefreshViewport();
 
                 ImGui.Render();
-                ProgramWindows.Main.Form.ApplyRequestedCursor();
+                SdlImGuiInput.ApplyRequestedCursor();
+
+                // Presenting the stall overlay discarded the cleared back buffer of this frame.
+                if (StallWatchdog.NotifyRenderingBackBuffer())
+                    ProgramWindows.Main.PrepareRenderingFrame();
+
                 RenderDrawData(ImGui.GetDrawData());
             }
             catch (SEHException e)
@@ -211,11 +219,40 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                 // "NewFrame called without Render".
                 try { ImGui.EndFrame(); } catch { /* best-effort cleanup */ }
             }
+
+            // The UI is in the back buffer now and not yet presented — the one moment a whole-window
+            // capture is exact. The kept copy outlives Present, which discards the back buffer.
+            ProgramWindows.CaptureUiFrame();
+            ProgramWindows.ServePendingUiCapture();
         }
 
-        T3Metrics.UiRenderingCompleted();
+        T3Metrics.CpuFrameCompleted();
 
-        ProgramWindows.Present(T3Ui.UseVSync, T3Ui.ShowSecondaryRenderWindow);
+        ProgramWindows.Present(T3Ui.IsPacedByDisplay);
+    }
+
+    /// <summary>Blits each display-bound output's composite into that display's own window.</summary>
+    private static void DrawOutputWindows()
+    {
+        var outputWindows = OutputWindowHandling.Presenting;
+        if (outputWindows.Count == 0)
+            return;
+
+        ProgramWindows.SetVertexShader(SharedResources.FullScreenVertexShaderResource);
+        ProgramWindows.SetPixelShader(SharedResources.FullScreenPixelShaderResource);
+        ProgramWindows.SetRasterizerState(SharedResources.ViewWindowRasterizerState);
+
+        for (var i = 0; i < outputWindows.Count; i++)
+        {
+            var displayWindow = outputWindows[i];
+            var textureView = displayWindow.EnsureTextureView();
+            if (textureView == null)
+                continue;
+
+            displayWindow.Window.PrepareRenderingFrame();
+            ProgramWindows.SetPixelShaderSRV(textureView);
+            ProgramWindows.DrawFullScreenTexture();
+        }
     }
 
     public void InitializeScaling()
@@ -270,8 +307,8 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         }
 
         // Copy and convert all vertices into a single contiguous buffer
-        _deviceContext.MapSubresource(_vb, MapMode.WriteDiscard, SharpDX.Direct3D11.MapFlags.None, out var vbStream);
-        _deviceContext.MapSubresource(_ib, MapMode.WriteDiscard, SharpDX.Direct3D11.MapFlags.None, out var ibStream);
+        _deviceContext.MapSubresource(_vb, MapMode.WriteDiscard, T3.Graphics.Compat.MapFlags.None, out var vbStream);
+        _deviceContext.MapSubresource(_ib, MapMode.WriteDiscard, T3.Graphics.Compat.MapFlags.None, out var ibStream);
         for (int n = 0; n < drawData.CmdListsCount; n++)
         {
             ImDrawListPtr cmdList = drawData.CmdLists[n];
@@ -285,10 +322,10 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         _deviceContext.UnmapSubresource(_ib, 0);
     }
 
-    private readonly SharpDX.Mathematics.Interop.RawRectangle[] _prevScissorRects = new SharpDX.Mathematics.Interop.RawRectangle[16];
+    private readonly T3.Graphics.ScissorRect[] _prevScissorRects = new T3.Graphics.ScissorRect[16];
 
     //Note : mrvux : unless you use multi viewport, you can set to 1, I leave 16 for safety here since it's only called once per frame, better than accumulating GC
-    private readonly SharpDX.Mathematics.Interop.RawViewportF[] _prevViewports = new SharpDX.Mathematics.Interop.RawViewportF[16];
+    private readonly T3.Graphics.Viewport[] _prevViewports = new T3.Graphics.Viewport[16];
 
     private void DrawData(ImDrawDataPtr drawData)
     {
@@ -299,30 +336,9 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 
         ResourceUtils.WriteDynamicBufferData<Matrix4x4>(_deviceContext, _vertexConstantBuffer, projectionMatrix);
 
-        // Backup DX state that will be modified to restore it afterwards (unfortunately this is very ugly looking and verbose. Close your eyes!)
-        _deviceContext.Rasterizer.GetScissorRectangles(_prevScissorRects);
-        _deviceContext.Rasterizer.GetViewports(_prevViewports);
-        var prevRasterizerState = _deviceContext.Rasterizer.State;
-        var prevBlendState = _deviceContext.OutputMerger.BlendState;
-        var prevBlendFactor = _deviceContext.OutputMerger.BlendFactor;
-        var prevSampleMask = _deviceContext.OutputMerger.BlendSampleMask;
-        var prevDepthStencilState = _deviceContext.OutputMerger.DepthStencilState;
-        var prevStencilRef = _deviceContext.OutputMerger.DepthStencilReference;
-        var prevPsShaderResource = _deviceContext.PixelShader.GetShaderResources(0, 1)[0];
-        var prevPsSampler = _deviceContext.PixelShader.GetSamplers(0, 1);
-        var prevPs = _deviceContext.PixelShader.Get();
-        var prevVs = _deviceContext.VertexShader.Get();
-        var prevHs = _deviceContext.HullShader.Get();
-        var prevGs = _deviceContext.GeometryShader.Get();
-        var prevDs = _deviceContext.DomainShader.Get();
-        var prevVsConstantBuffer = _deviceContext.VertexShader.GetConstantBuffers(0, 1);
-        var prevPrimitiveTopology = _deviceContext.InputAssembler.PrimitiveTopology;
-
-        _deviceContext.InputAssembler.GetIndexBuffer(out var prevIndexBuffer, out var prevIndexBufferFormat, out var prevIndexBufferOffset);
-        Buffer[] prevVertexBuffer = new Buffer[1];
-        int[] prevVertexBufferOffset = new int[1], prevVertexBufferStride = new int[1];
-        _deviceContext.InputAssembler.GetVertexBuffers(0, 1, prevVertexBuffer, prevVertexBufferOffset, prevVertexBufferStride);
-        var prevInputLayout = _deviceContext.InputAssembler.InputLayout;
+        // Everything ImGui touches is saved here and put back at the end of the method. This replaces two
+        // dozen reads from the driver, which is a thing Vulkan cannot do at all.
+        _deviceContext.PushState(StateGroups.All);
 
         // Setup viewport
         _deviceContext.Rasterizer.SetViewport(0, 0, drawData.DisplaySize.X, drawData.DisplaySize.Y);
@@ -333,11 +349,11 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         _deviceContext.InputAssembler.InputLayout = _inputLayout;
         _deviceContext.InputAssembler.SetVertexBuffers(0, new VertexBufferBinding(_vb, stride, offset));
         _deviceContext.InputAssembler.SetIndexBuffer(_ib, Format.R16_UInt, 0);
-        _deviceContext.InputAssembler.PrimitiveTopology = SharpDX.Direct3D.PrimitiveTopology.TriangleList;
+        _deviceContext.InputAssembler.PrimitiveTopology = T3.Graphics.Compat.PrimitiveTopology.TriangleList;
         _deviceContext.VertexShader.SetShader(_vertexShader, null, 0);
         _deviceContext.VertexShader.SetConstantBuffer(0, _vertexConstantBuffer);
         _deviceContext.PixelShader.SetShader(_pixelShader, null, 0);
-        _deviceContext.PixelShader.SetSampler(0, _fontSampler);
+        _deviceContext.PixelShader.SetSampler(0, _imGuiSampler);
 
         //make sure we have no tessel/gs
         _deviceContext.HullShader.Set(null);
@@ -346,7 +362,7 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 
         // Setup render state
         // Note : mrvux do not use properties for blend state / blend, since the native functions are packed with the 
-        _deviceContext.OutputMerger.SetBlendState(_blendState, new RawColor4(0.0f, 0.0f, 0.0f, 0.0f)); //sample mask to -1, no GC     
+        _deviceContext.OutputMerger.SetBlendState(_blendState, new Vector4(0.0f, 0.0f, 0.0f, 0.0f)); //sample mask to -1, no GC     
         _deviceContext.OutputMerger.SetDepthStencilState(_depthStencilState, 0);
         _deviceContext.Rasterizer.State = _rasterizerState;
 
@@ -362,7 +378,19 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                 var cmd = cmdList.CmdBuffer[cmdI];
                 if (cmd.UserCallback != IntPtr.Zero)
                 {
-                    throw new NotImplementedException();
+                    // Markers rather than functions: the sampler switch is the only callback the editor emits.
+                    if (cmd.UserCallback == PixelSamplingCallback)
+                    {
+                        _deviceContext.PixelShader.SetSampler(0, _pixelSampler);
+                    }
+                    else if (cmd.UserCallback == SmoothSamplingCallback)
+                    {
+                        _deviceContext.PixelShader.SetSampler(0, _imGuiSampler);
+                    }
+                    else
+                    {
+                        throw new NotImplementedException();
+                    }
                 }
                 else
                 {
@@ -371,7 +399,8 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 
                     //This set native pointer without using QueryInterface or new, which allows a "GC free" cast
 
-                    _customImageView.NativePointer = cmd.TextureId;
+                    // The draw list carries an id, not a pointer: the view it names may already be gone.
+                    _customImageView = ShaderResourceView.FromImGuiTextureId((ulong)cmd.TextureId);
                     _deviceContext.PixelShader.SetShaderResource(0, _customImageView);
                     _deviceContext.DrawIndexed((int)cmd.ElemCount,
                                                idxOffset + (int)cmd.IdxOffset,
@@ -379,7 +408,7 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 
                     //Set to IntPtr.Zero since that would create issue when disposing (on application Exit)
                     //Internally it only resets the pointer and deref the device if it was queried (which in this case, did not)
-                    _customImageView.NativePointer = IntPtr.Zero;
+                    _customImageView = null;
                 }
             }
 
@@ -388,26 +417,7 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         }
 
         // Restore modified DX state
-        _deviceContext.Rasterizer.SetScissorRectangles(_prevScissorRects);
-        _deviceContext.Rasterizer.SetViewports(_prevViewports);
-        _deviceContext.Rasterizer.State = prevRasterizerState;
-        _deviceContext.OutputMerger.BlendState = prevBlendState;
-        _deviceContext.OutputMerger.BlendFactor = prevBlendFactor;
-        _deviceContext.OutputMerger.BlendSampleMask = prevSampleMask;
-        _deviceContext.OutputMerger.DepthStencilState = prevDepthStencilState;
-        _deviceContext.OutputMerger.DepthStencilReference = prevStencilRef;
-        _deviceContext.PixelShader.SetShaderResources(0, prevPsShaderResource);
-        _deviceContext.PixelShader.SetSamplers(0, prevPsSampler);
-        _deviceContext.PixelShader.Set(prevPs);
-        _deviceContext.VertexShader.Set(prevVs);
-        _deviceContext.DomainShader.Set(prevDs);
-        _deviceContext.HullShader.Set(prevHs);
-        _deviceContext.GeometryShader.Set(prevGs);
-        _deviceContext.VertexShader.SetConstantBuffers(0, prevVsConstantBuffer);
-        _deviceContext.InputAssembler.PrimitiveTopology = prevPrimitiveTopology;
-        _deviceContext.InputAssembler.SetIndexBuffer(prevIndexBuffer, prevIndexBufferFormat, prevIndexBufferOffset);
-        _deviceContext.InputAssembler.SetVertexBuffers(0, prevVertexBuffer, prevVertexBufferOffset, prevVertexBufferStride);
-        _deviceContext.InputAssembler.InputLayout = prevInputLayout;
+        _deviceContext.PopState();
     }
 
     private void SetPerFrameImGuiData(float deltaSeconds)
@@ -438,15 +448,70 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 
         lock (_contextLock)
         {
-            FontAtlasGenerator.CreateFontAtlasWithIcons(_device, _imguiContext, out _fontTextureView, out _fontSampler);
+            lock (StallWatchdog.PresentLock)
+            {
+                FontAtlasGenerator.CreateFontAtlasWithIcons(_device, _imguiContext, out _fontTextureView, out _imGuiSampler);
+                _pixelSampler ??= CreatePixelSampler(_device);
+                StallOverlay.SnapshotFonts();
+            }
         }
 
         return true;
     }
 
+    /// <summary>
+    /// Images drawn after this, up to <see cref="EndPixelSampling"/>, show their pixels as sharp squares when
+    /// magnified, so a zoomed-in texture can be inspected pixel by pixel. Shrunk, they still filter smoothly.
+    /// </summary>
+    internal static void BeginPixelSampling(ImDrawListPtr drawList)
+    {
+        drawList.AddCallback(PixelSamplingCallback, IntPtr.Zero);
+    }
+
+    internal static void EndPixelSampling(ImDrawListPtr drawList)
+    {
+        drawList.AddCallback(SmoothSamplingCallback, IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// Binds the shaders and states used for ImGui draw data, so other code can draw
+    /// <see cref="ImDrawVert"/> geometry with its own vertex and constant buffer.
+    /// </summary>
+    /// <remarks>Callers on other threads must hold <see cref="StallWatchdog.PresentLock"/>.</remarks>
+    internal bool TryBindUiPipeline(DeviceContext context, out ShaderResourceView fontAtlasSrv)
+    {
+        fontAtlasSrv = _fontTextureView;
+        if (!_initialized || _fontTextureView == null || _fontTextureView.IsDisposed)
+            return false;
+
+        context.InputAssembler.InputLayout = _inputLayout;
+        context.VertexShader.SetShader(_vertexShader, null, 0);
+        context.PixelShader.SetShader(_pixelShader, null, 0);
+        context.PixelShader.SetSampler(0, _imGuiSampler);
+        context.OutputMerger.SetBlendState(_blendState, new Vector4(0.0f, 0.0f, 0.0f, 0.0f));
+        context.OutputMerger.SetDepthStencilState(_depthStencilState, 0);
+        context.Rasterizer.State = _rasterizerState;
+        return true;
+    }
+
+    /** Point when magnified, linear across the mip chain when shrunk, clamped so the edges don't wrap. */
+    private static SamplerState CreatePixelSampler(Device device)
+    {
+        return new SamplerState(device, new SamplerStateDescription
+                                            {
+                                                Filter = Filter.MinLinearMagPointMipLinear,
+                                                AddressU = TextureAddressMode.Clamp,
+                                                AddressV = TextureAddressMode.Clamp,
+                                                AddressW = TextureAddressMode.Clamp,
+                                                ComparisonFunction = Comparison.Always,
+                                                MinimumLod = 0.0f,
+                                                MaximumLod = float.MaxValue,
+                                            });
+    }
+
     private bool CreateShaders()
     {
-        if (_fontSampler == null)
+        if (_imGuiSampler == null)
             DisposeDeviceObjects();
 
         // Create the vertex shader
@@ -455,11 +520,13 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                 {
                 float4x4 ProjectionMatrix; 
                 };
+                // In the order of the input layout and of ImDrawVert. Vulkan binds vertex attributes by position
+                // rather than by semantic, so this order has to match; D3D11 matches semantics and does not mind.
                 struct VS_INPUT
                 {
                 float2 pos : POSITION;
-                float4 col : COLOR0;
                 float2 uv  : TEXCOORD0;
+                float4 col : COLOR0;
                 };
                 
                 struct PS_INPUT
@@ -478,16 +545,13 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                 return output;
                 }";
 
-        _vertexShaderBlob = ShaderBytecode.Compile(vertexShader, "main", "vs_4_0", ShaderFlags.None, EffectFlags.None);
-        if (_vertexShaderBlob == null)
+        if (!TryCompile(vertexShader, "imgui-vs.hlsl", out _vertexShaderResource))
             return false;
 
-        _vertexShader = new VertexShader(_device, _vertexShaderBlob);
-        if (_vertexShader == null)
-            return false;
+        _vertexShader = _vertexShaderResource;
 
-        // Create the input layout
-        _inputLayout = new InputLayout(_device, ShaderSignature.GetInputSignature(_vertexShaderBlob),
+        // The backend matches the layout against the shader's own reflection, so it needs no bytecode here.
+        _inputLayout = new InputLayout(_device, [],
                                        new[]
                                            {
                                                new InputElement("POSITION", 0, Format.R32G32_Float, 0, 0),
@@ -506,8 +570,8 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                 float4 col : COLOR0;
                 float2 uv  : TEXCOORD0;
                 };
-                sampler sampler0;
-                Texture2D texture0;
+                sampler sampler0 : register(s0);
+                Texture2D texture0 : register(t0);
                 
                 float4 main(PS_INPUT input) : SV_Target
                 {
@@ -515,13 +579,10 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
                 return out_col; 
                 }";
 
-        _pixelShaderBlob = ShaderBytecode.Compile(pixelShader, "main", "ps_4_0", ShaderFlags.None, EffectFlags.None);
-        if (_pixelShaderBlob == null)
+        if (!TryCompile(pixelShader, "imgui-ps.hlsl", out _pixelShaderResource))
             return false;
 
-        _pixelShader = new PixelShader(_device, _pixelShaderBlob);
-        if (_pixelShader == null)
-            return false;
+        _pixelShader = _pixelShaderResource;
 
         // Create the blending setup
         var blendDesc = new BlendStateDescription() { AlphaToCoverageEnable = false, IndependentBlendEnable = false };
@@ -529,8 +590,9 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         blendDesc.RenderTarget[0].SourceBlend = BlendOption.SourceAlpha;
         blendDesc.RenderTarget[0].DestinationBlend = BlendOption.InverseSourceAlpha;
         blendDesc.RenderTarget[0].BlendOperation = BlendOperation.Add;
-        blendDesc.RenderTarget[0].SourceAlphaBlend = BlendOption.InverseSourceAlpha;
-        blendDesc.RenderTarget[0].DestinationAlphaBlend = BlendOption.Zero;
+        // Alpha accumulates over the opaque clear and stays opaque, so the captured UI frame composites as a solid layer.
+        blendDesc.RenderTarget[0].SourceAlphaBlend = BlendOption.One;
+        blendDesc.RenderTarget[0].DestinationAlphaBlend = BlendOption.InverseSourceAlpha;
         blendDesc.RenderTarget[0].AlphaBlendOperation = BlendOperation.Add;
         blendDesc.RenderTarget[0].RenderTargetWriteMask = ColorWriteMaskFlags.All;
         _blendState = new BlendState(_device, blendDesc);
@@ -568,6 +630,21 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
         DisposeDeviceObjects();
     }
 
+    /// <summary>
+    /// Compiles through the platform's shader compiler rather than FXC directly, which does not exist outside
+    /// Windows. These shaders have no includes and no operator behind them, so they are compiled without an owner.
+    /// </summary>
+    private static bool TryCompile<TShader>(string source, string name, [NotNullWhen(true)] out TShader shader)
+        where TShader : T3.Core.DataTypes.AbstractShader
+    {
+        var args = new ShaderCompiler.ShaderCompilationArgs(source, "main", null, name, null);
+        if (ShaderCompiler.TryCompileShaderFromSource(args, useCache: true, forceRecompile: false, out shader, out var reason))
+            return true;
+
+        Log.Error($"Could not compile the ImGui shader {name}: {reason}");
+        return false;
+    }
+
     private void DisposeObj<T>(ref T obj) where T : class, IDisposable
     {
         obj?.Dispose();
@@ -584,19 +661,20 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
             // Sadly a resource leak causes this to trigger memory exceptions.
             // So disabled for now
 
-            DisposeObj(ref _fontSampler);
+            DisposeObj(ref _imGuiSampler);
+            DisposeObj(ref _pixelSampler);
             DisposeObj(ref _fontTextureView);
             DisposeObj(ref _ib);
             DisposeObj(ref _vb);
             DisposeObj(ref _blendState);
             DisposeObj(ref _depthStencilState);
             DisposeObj(ref _rasterizerState);
-            DisposeObj(ref _pixelShader);
-            DisposeObj(ref _pixelShaderBlob);
+            DisposeObj(ref _pixelShaderResource);
+            _pixelShader = null;
             DisposeObj(ref _vertexConstantBuffer);
             DisposeObj(ref _inputLayout);
-            DisposeObj(ref _vertexShader);
-            DisposeObj(ref _vertexShaderBlob);
+            DisposeObj(ref _vertexShaderResource);
+            _vertexShader = null;
         }
         catch (Exception e)
         {
@@ -609,13 +687,19 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
     private DeviceContext _deviceContext;
     private Buffer _vb;
     private Buffer _ib;
-    private ShaderBytecode _vertexShaderBlob;
+    private T3.Core.DataTypes.VertexShader _vertexShaderResource;
     private VertexShader _vertexShader;
     private InputLayout _inputLayout;
     private Buffer _vertexConstantBuffer;
-    private ShaderBytecode _pixelShaderBlob;
+    private T3.Core.DataTypes.PixelShader _pixelShaderResource;
     private PixelShader _pixelShader;
-    private SamplerState _fontSampler;
+    private SamplerState _imGuiSampler;
+    private SamplerState _pixelSampler;
+
+    // ImGui never calls a callback itself; it only hands the pointer back, so any value the renderer knows will do.
+    // ImGui reserves -8 for its own reset marker.
+    private static readonly IntPtr PixelSamplingCallback = new(-1);
+    private static readonly IntPtr SmoothSamplingCallback = new(-2);
     private ShaderResourceView _fontTextureView;
     private RasterizerState _rasterizerState;
     private BlendState _blendState;
@@ -624,7 +708,6 @@ internal sealed class WindowsUiContentDrawer : IUiContentDrawer<Device>
 
     private int _windowWidth;
     private int _windowHeight;
-    private static ShaderResourceView _viewWindowBackgroundSrv;
 
     private readonly Vector2 _scaleFactor = Vector2.One;
 }

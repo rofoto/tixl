@@ -56,9 +56,12 @@ internal sealed class ConnectionHovering
 
         var hoverDuration = time - _hoverStartTime;
         var hoverIndicatorRadius = EaseFunctions.EaseOutElastic((float)hoverDuration) * 9;
+
+        // Grows while Alt+click would add a route point. Only the dot on the line, not the end markers.
+        var hoverDotRadius = context.ConnectionRouting.WouldAddPoint ? hoverIndicatorRadius * 1.5f : hoverIndicatorRadius;
         var drawList = ImGui.GetWindowDrawList();
 
-        drawList.AddCircleFilled(firstHover.PositionOnScreen, hoverIndicatorRadius, firstHover.Color, 30);
+        drawList.AddCircleFilled(firstHover.PositionOnScreen, hoverDotRadius, firstHover.Color, 30);
 
         // For merged lines with matching types and line regions, we can offer multi drag...
         var bounds = ImRect.RectWithSize(firstHover.PositionOnScreen, Vector2.Zero);
@@ -87,17 +90,18 @@ internal sealed class ConnectionHovering
         var tooLarge = bounds.GetHeight() > 2 || bounds.GetWidth() > 2;
         bool disabled = UserSettings.Config.HoverMode == UserSettings.GraphHoverModes.Disabled;
         var isConsistentTypeAndOutput = !tooLarge && typesMatch && region != LineRegions.Undefined && firstOutput != null;
+        var clickedOnCable = ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !context.ConnectionRouting.CapturesClick;
         if (isConsistentTypeAndOutput)
         {
             // We only draw first indicator, because hover points fall together closely...
-            drawList.AddCircleFilled(firstHover.PositionOnScreen, hoverIndicatorRadius, firstHover.Color, 12);
+            drawList.AddCircleFilled(firstHover.PositionOnScreen, hoverDotRadius, firstHover.Color, 12);
 
             // Prepare disconnecting from input slot...
             if (region == LineRegions.End)
             {
                 if (_lastConnectionHovers.Count == 1)
                 {
-                    if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                    if (clickedOnCable)
                     {
                         ConnectionHoversWhenClicked.Clear();
                         ConnectionHoversWhenClicked.AddRange(_lastConnectionHovers);
@@ -111,7 +115,7 @@ internal sealed class ConnectionHovering
             }
             else if (region == LineRegions.Beginning)
             {
-                if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+                if (clickedOnCable)
                 {
                     ConnectionHoversWhenClicked.Clear();
                     ConnectionHoversWhenClicked.AddRange(_lastConnectionHovers);
@@ -122,12 +126,16 @@ internal sealed class ConnectionHovering
                 drawList.AddCircle(outputPosInScreen, hoverIndicatorRadius, firstHover.Color, 24, 2);
             }
 
-            if (!disabled)
+            if (!disabled && !context.HideHoverTooltips)
             {
                 ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
                 ImGui.BeginTooltip();
                 ImGui.PushFont(Fonts.FontSmall);
-                ImGui.TextUnformatted("Click to insert operator or\ndrag to disconnect...");
+                ImGui.TextUnformatted("""
+                                      Click to insert operator or
+                                      drag to disconnect...
+                                      Alt+click to add a route point
+                                      """);
                 //ImGui.Spacing();
                 FormInputs.AddVerticalSpace();
                 ImGui.PopFont();
@@ -138,7 +146,7 @@ internal sealed class ConnectionHovering
 
         //else if (firstOutput != null)
         //{
-        if (!disabled)
+        if (!disabled && !context.HideHoverTooltips)
         {
             DrawTooltipForSingleOutput(firstHover);
         }
@@ -301,15 +309,16 @@ internal static class ToolTipContentDrawer
             _imageCanvasForTooltips.Update();
             _imageCanvasForTooltips.SetAsCurrent();
             _evaluationContext.Reset();
+            _evaluationContext.RequestedResolution = RenderProcess.ActiveOutputResolution;
 
-            _evaluationContext.RequestedResolution = RenderProcess.OutputWindow != null 
-                ? RenderProcess.OutputWindow.RequestedResolution 
-                : new Int2(1280 / 2, 1720 / 2);
-            
-            sourceOutputUi.DrawValue(outputSlot,
-                                     _evaluationContext,
-                                     "connectionLineThumbnail",
-                                     recompute: UserSettings.Config.HoverMode == UserSettings.GraphHoverModes.Live);
+            var recompute = UserSettings.Config.HoverMode == UserSettings.GraphHoverModes.Live
+                            && !WasRenderedByAnotherView(outputSlot);
+            sourceOutputUi.DrawValue(outputSlot, _evaluationContext, "connectionLineThumbnail", recompute);
+            if (recompute)
+            {
+                _lastRecomputedSlot = outputSlot;
+                _lastRecomputeFrame = ImGui.GetFrameCount();
+            }
 
             ImageOutputCanvas.Deactivate();
             TransformGizmoHandling.RestoreDrawList();
@@ -318,6 +327,25 @@ internal static class ToolTipContentDrawer
         return sourceOpUi;
     }
 
+    /// <summary>
+    /// A texture some other view (usually the output window) updated in this or the previous frame is shown as it
+    /// is: rendering it again would only resize the render targets upstream. A texture this preview rendered itself
+    /// last frame is rendered again, or an op nothing else shows would freeze while hovered. Commands always render,
+    /// because their output depends on the view.
+    /// </summary>
+    private static bool WasRenderedByAnotherView(ISlot outputSlot)
+    {
+        if (outputSlot is not Slot<Texture2D> { Value: { IsDisposed: false } })
+            return false;
+
+        var renderedItselfLastFrame = outputSlot == _lastRecomputedSlot && ImGui.GetFrameCount() - _lastRecomputeFrame <= 1;
+        return !renderedItselfLastFrame
+               && !outputSlot.DirtyFlag.IsDirty
+               && outputSlot.DirtyFlag.FramesSinceLastUpdate == 0;
+    }
+
     private static readonly ImageOutputCanvas _imageCanvasForTooltips = new() { DisableDamping = true };
     private static readonly EvaluationContext _evaluationContext = new();
+    private static ISlot? _lastRecomputedSlot;
+    private static int _lastRecomputeFrame;
 }

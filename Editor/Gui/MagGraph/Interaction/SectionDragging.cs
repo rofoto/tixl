@@ -67,6 +67,7 @@ internal static class SectionDragging
                 }
 
                 _moveCommand = new ModifyCanvasElementsCommand(instViewSymbolUi, _draggedNodes, context.Selector);
+                EdgeScrolling.Reset();
             }
 
             if (started)
@@ -75,6 +76,8 @@ internal static class SectionDragging
 
         // Update dragging...
         {
+            EdgeScrolling.Update(context.View);
+
             var minSize = MathF.Min(MagGraphItem.GridSize.X, MagGraphItem.GridSize.Y);
             var gridSize = Vector2.One * minSize;
 
@@ -210,6 +213,15 @@ internal static class SectionDragging
     {
         var matches = new List<ISelectableCanvasObject>();
         SectionTree.CollectSectionContents(parentUi, section, matches);
+
+        // Route points have no section membership; the ones lying inside the section move with it.
+        var area = new ImRect(section.PosOnCanvas, section.PosOnCanvas + section.Size);
+        foreach (var routePoint in parentUi.ConnectionRoutes.GetLivePoints(parentUi.Symbol))
+        {
+            if (area.Contains(routePoint.PosOnCanvas))
+                matches.Add(routePoint);
+        }
+
         return matches;
     }
 

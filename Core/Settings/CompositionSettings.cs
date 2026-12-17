@@ -109,6 +109,16 @@ public sealed class CompositionSettings
     }
 
     /// <summary>
+    /// Which analysis drives the beat lock: classic onset detection or the DanceAi bar-phase model.
+    /// </summary>
+    public enum BeatLockSources
+    {
+        OnsetDetection,
+        PhaseModel,
+        PhaseModelRaw,
+    }
+
+    /// <summary>
     /// What a BPM edit does to the composition's bar-timed content (clip placement, keyframes, loop range):
     /// <see cref="StretchWithBeat"/> leaves the bar values alone so everything plays faster or slower with the beat;
     /// <see cref="KeepSeconds"/> rescales them so everything stays at the same seconds and only the grid moves.
@@ -132,12 +142,28 @@ public sealed class CompositionSettings
         public float AudioResyncThreshold = 0.04f;
     }
 
+    /// <summary>What an exported executable is for, which decides how it starts and what travels with it.</summary>
+    public enum PlayerModes
+    {
+        /// <summary>Runs anywhere: asks for a display and resolution on startup and shows one window.</summary>
+        Demo,
+
+        /// <summary>
+        /// Runs on the machine it was exported for: this computer's display bindings travel with it, so every
+        /// output opens full-screen where it belongs and no dialog is shown.
+        /// </summary>
+        Installation,
+    }
+
     /// <summary>
     /// Defaults baked into an exported executable. The player lets the user override them on startup
     /// unless <see cref="SkipStartupDialog"/> is set.
     /// </summary>
     public sealed class ExportConfig
     {
+        /// <summary>What the executable is for; Installation ships this machine's display bindings.</summary>
+        public PlayerModes PlayerMode = PlayerModes.Demo;
+
         /// <summary>Window title of the executable; empty uses the exported operator's name.</summary>
         public string Title = string.Empty;
         /// <summary>Shown in the startup dialog and used for log/cache folders; empty uses the package name.</summary>
@@ -182,6 +208,8 @@ public sealed class CompositionSettings
         public float AudioDecayFactor = 0.9f;
 
         public bool EnableAudioBeatLocking = true;
+        public BeatLockSources BeatLockSource;
+        public float BeatLockSmoothing = 0.5f;
         public float BeatLockAudioOffsetSec;
     }
 
@@ -191,10 +219,13 @@ public sealed class CompositionSettings
 
     internal void WriteToJson(JsonTextWriter writer)
     {
-        var hasSettings = Enabled || Playback.AudioClips.Count > 0 || ProxyIsNonDefault();
+        // Disabled settings are dropped on save so cleaned-up ops don't keep carrying a stale block.
+        // Un-migrated legacy clips are kept regardless: they are content awaiting conversion to [AudioClip] ops.
+        var hasSettings = Enabled || Playback.AudioClips.Count > 0;
         if (!hasSettings)
             return;
 
+        // Serialized key predates the CompositionSettings name; renaming it would hide the settings from 4.4 editors.
         writer.WritePropertyName("ProjectSettings");
 
         writer.WriteStartObject();
@@ -213,6 +244,8 @@ public sealed class CompositionSettings
                 writer.WriteValue(nameof(PlaybackConfig.AudioGainFactor), Playback.AudioGainFactor);
                 writer.WriteObject(nameof(PlaybackConfig.AudioInputDeviceName), Playback.AudioInputDeviceName);
                 writer.WriteObject(nameof(PlaybackConfig.EnableAudioBeatLocking), Playback.EnableAudioBeatLocking);
+                writer.WriteValue(nameof(PlaybackConfig.BeatLockSource), Playback.BeatLockSource);
+                writer.WriteValue(nameof(PlaybackConfig.BeatLockSmoothing), Playback.BeatLockSmoothing);
                 writer.WriteObject(nameof(PlaybackConfig.BeatLockAudioOffsetSec), Playback.BeatLockAudioOffsetSec);
 
                 if (Playback.AudioClips.Count != 0)
@@ -271,11 +304,6 @@ public sealed class CompositionSettings
         writer.WriteEndObject();
     }
 
-    private bool ProxyIsNonDefault()
-        => Proxy.Format != Defaults.Proxy.Format
-           || Proxy.Resolution != Defaults.Proxy.Resolution
-           || Proxy.UseForPreview != Defaults.Proxy.UseForPreview;
-
     internal static CompositionSettings? ReadFromJson(JToken symbolToken)
     {
         // Try new format first, then fall back to legacy "PlaybackSettings" key
@@ -318,6 +346,8 @@ public sealed class CompositionSettings
                                           AudioGainFactor = JsonUtils.ReadValueSafe(playbackToken, nameof(PlaybackConfig.AudioGainFactor), 1f),
                                           AudioInputDeviceName = JsonUtils.ReadValueSafe<string>(playbackToken, nameof(PlaybackConfig.AudioInputDeviceName)) ?? string.Empty,
                                           EnableAudioBeatLocking = JsonUtils.ReadValueSafe(playbackToken, nameof(PlaybackConfig.EnableAudioBeatLocking), false),
+                                          BeatLockSource = JsonUtils.ReadEnum<BeatLockSources>(playbackToken, nameof(PlaybackConfig.BeatLockSource)),
+                                          BeatLockSmoothing = JsonUtils.ReadValueSafe(playbackToken, nameof(PlaybackConfig.BeatLockSmoothing), 0.5f),
                                           BeatLockAudioOffsetSec = JsonUtils.ReadValueSafe(playbackToken, nameof(PlaybackConfig.BeatLockAudioOffsetSec), 0f),
                                       },
                            Audio = audioToken != null

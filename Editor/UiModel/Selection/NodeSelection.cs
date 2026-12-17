@@ -29,13 +29,41 @@ internal sealed class NodeSelection : ISelection
     }
 
     //public readonly HashSet<Guid> HoveredIds = [];
-    public readonly HashSet<Guid> PinnedIds = [];
+
+    /// <summary>
+    /// Called by every output window pinned to an operator in this view, each frame. The set is rebuilt on the
+    /// first call of a frame, so several output windows can pin different operators.
+    /// </summary>
+    public void MarkPinned(Guid symbolChildId)
+    {
+        var frame = ImGui.GetFrameCount();
+        if (frame != _pinnedIdsFrame)
+        {
+            _pinnedIdsFrame = frame;
+            _pinnedIds.Clear();
+        }
+
+        _pinnedIds.Add(symbolChildId);
+    }
+
+    /// <summary>
+    /// Accepts last frame's set because the graph may draw before the output windows. Older sets are stale
+    /// (all pins released or windows closed).
+    /// </summary>
+    public bool IsPinned(Guid symbolChildId)
+    {
+        return _pinnedIdsFrame >= ImGui.GetFrameCount() - 1 && _pinnedIds.Contains(symbolChildId);
+    }
+
+    private readonly HashSet<Guid> _pinnedIds = [];
+    private int _pinnedIdsFrame = -1;
 
     public void Clear()
     {
         TransformGizmoHandling.ClearSelectedTransformables();
         Selection.Clear();
         ChangeCounter++;
+        GlobalSelectionHandling.ReleaseInspection(GlobalSelectionHandling.InspectionTargets.GraphNode);
     }
 
     /// <summary>
@@ -48,6 +76,7 @@ internal sealed class NodeSelection : ISelection
         _childUiInstanceIdPaths.Clear();
         _selectedCompositionPath = instance.InstancePath;
         ChangeCounter++;
+        GlobalSelectionHandling.ClaimInspection(GlobalSelectionHandling.InspectionTargets.GraphNode);
     }
 
     /// <summary>
@@ -85,6 +114,7 @@ internal sealed class NodeSelection : ISelection
 
         Selection.Add(node);
         ChangeCounter++;
+        GlobalSelectionHandling.ClaimInspection(GlobalSelectionHandling.InspectionTargets.GraphNode);
     }
 
     public bool TrySelectCompositionChild(Instance compositionOp, Guid id, bool add=true)
@@ -198,6 +228,22 @@ internal sealed class NodeSelection : ISelection
         }
 
         ChangeCounter++;
+    }
+
+    /// <summary>
+    /// Drops selected children whose symbol child no longer exists, e.g. after undoing their creation.
+    /// </summary>
+    public void RemoveDeletedChildren()
+    {
+        for (var index = Selection.Count - 1; index >= 0; index--)
+        {
+            if (Selection[index] is not SymbolUi.Child { SymbolChild: null } deletedChildUi)
+                continue;
+
+            Selection.RemoveAt(index);
+            _childUiInstanceIdPaths.Remove(deletedChildUi);
+            ChangeCounter++;
+        }
     }
 
     public Instance? GetInstanceForChildUi(SymbolUi.Child symbolChildUi)

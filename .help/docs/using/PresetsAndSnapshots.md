@@ -16,9 +16,10 @@ When a single operator is selected, the Parameter window shows a preset selector
 
 - The dropdown names the preset that matches the current parameter values — no matter how you arrived at them. If no preset matches, it shows the last applied preset dimmed, or the number of available presets.
 - As soon as you change any parameter (or blend between presets), the **new-preset icon** next to the dropdown lights up to suggest saving the current values.
-- Clicking that icon creates a new preset: it is placed on a free spot in the Variations window (even when that window is closed), becomes the active preset, and the dropdown turns into a name field so you can name it right away. Press `Enter` to confirm, or `Escape` to keep it as "untitled".
+- Clicking that icon creates a new preset. It is placed on a free spot in the Variations window (even when that window is closed), becomes the active preset, and the dropdown turns into a name field so you can name it right away. Press `Enter` to confirm, or `Escape` to keep it as "untitled".
 - Creating a preset can be undone — undo removes the preset again without changing the current parameter values.
 - Double-clicking the dropdown renames the selected preset.
+- Each preset in the opened dropdown has a gear icon with a menu for that preset: **Write Current Values** stores the current parameter values in it (to update a preset after tweaking it), **Rename**, **Update Thumbnail** and **Remove**. Writing and removing can be undone.
 
 ## Working with snapshots
 
@@ -34,7 +35,7 @@ At the top, a selector bar shows the index of the active snapshot, a searchable 
 
 - **Write** — write the current values into the active snapshot (enabled when they differ from it).
 - **Create (+)** — make a new snapshot from the current values.
-- An **actions menu (…)** with **Revert** (re-apply the snapshot's stored values), **Rename**, **Update thumbnail**, and **Remove**.
+- An **actions menu (…)** with **Revert** (re-apply the snapshot's stored values), **Rename**, **Update thumbnail**, **Remove Unchanging Parameters** (drops snapshot control from every parameter whose value is the same in all snapshots — handy for cleaning up projects where whole operators were enabled at once), **Remove Connected Parameters** (drops it from parameters driven by an incoming connection, which ignore their stored values anyway), and **Remove**.
 
 Click the **+** button to create a new snapshot from the current values; it becomes active and its name field is focused so it can be named right away. Clicking the index number on the left of the bar renames the active snapshot.
 
@@ -50,7 +51,7 @@ All actions are undoable, and the view stays in sync with the Variations window 
 
 ### Controlling individual parameters
 
-Snapshot control can be limited to individual parameters: right-click a parameter in the Parameter window and choose **"Control with Snapshots"**. Controlled parameters show a green knob icon in the connection area next to their name.
+Snapshot control can be limited to individual parameters: right-click a parameter in the Parameter window and choose **"Control with Snapshots"**, or `Ctrl+Shift`+click the connection area left of its name. Controlled parameters show a green knob icon in the connection area next to their name.
 
 - Enabling a parameter on an operator that wasn't snapshot-enabled yet enables the operator with just that parameter.
 - Disabling the last controlled parameter disables the operator for snapshots entirely.
@@ -76,7 +77,13 @@ By default TiXL will generate live thumbnails for your currently pinned output. 
 
 You can enable or disable live previews and hover preview with the toggle icons in the window header (highlighted when active) or with the context menu.
 
-Live thumbnails are temporary: they never overwrite the default thumbnails stored with the project. When you disable live previews, the default thumbnails reappear. Use "Update thumbnails" in the context menu to explicitly save the current renderings as new defaults.
+Live thumbnails are temporary: they never overwrite the default thumbnails stored with the project. When you disable live previews, the default thumbnails reappear. Use "Update All Thumbnails" in the context menu to explicitly save the current renderings as new defaults. With thumbnails selected, the entry becomes "Update Selected Thumbnails" and only those are re-rendered.
+
+### Renaming
+Use the context menu entry "Rename", or press `Enter` while the Variations window is focused: it renames the single selected thumbnail, or the currently active one when nothing is selected.
+
+### Arranging the Canvas
+Thumbnails can be dragged freely and snap to their neighbors. To tidy up, use "Arrange Layout" in the context menu: "To Grid" packs all thumbnails into a gap-free grid while keeping their order, and "By MIDI Controller Index" places each one in the cell of its controller index so the canvas mirrors the pad grid of your MIDI controller. Both can be undone.
 
 Note: Rendering of thumbnails will interfere with effects that rely on feedback rendering, eg. [AdvancedFeedback] or [SimpleLiquid]. 
 

@@ -1,5 +1,6 @@
 ﻿#nullable enable
 using ImGuiNET;
+using T3.Core.SystemUi;
 using T3.Editor.Gui.Graph.Dialogs;
 using T3.Editor.Gui.Input;
 using T3.Editor.Gui.Styling;
@@ -78,35 +79,43 @@ internal sealed class DuplicateSymbolDialog : ModalDialog
             
             _ = SymbolModificationInputs.DrawProjectDropdown(ref nameSpace, ref _projectToCopyTo);
 
-            if (_projectToCopyTo != null)
+            var hasTargetProject = _projectToCopyTo != null;
+            var symbolNamesValid = false;
+            var isBlocked = false;
+            if (_projectToCopyTo is { } targetProject)
             {
-                _ = SymbolModificationInputs.DrawSymbolNameAndNamespaceInputs(ref newTypeName, ref nameSpace, _projectToCopyTo, out var symbolNamesValid);
+                // The check parses the source file, so only redo it when symbol or target change
+                if (selectionChanged || !ReferenceEquals(_checkedProject, targetProject))
+                {
+                    _checkedProject = targetProject;
+                    Duplicate.TryGetDuplicationBlocker(s, targetProject, out _blockReason);
+                }
+
+                isBlocked = _blockReason != null;
+                if (isBlocked)
+                {
+                    ImGui.PushStyleColor(ImGuiCol.Text, UiColors.StatusWarning.Rgba);
+                    ImGui.TextWrapped(_blockReason);
+                    ImGui.PopStyleColor();
+                    ImGui.Spacing();
+                }
+
+                _ = SymbolModificationInputs.DrawSymbolNameAndNamespaceInputs(ref newTypeName, ref nameSpace, targetProject, out symbolNamesValid);
                 ImGui.Spacing();
 
                 FormInputs.DrawInputLabel("Description");
-                ImGui.InputTextMultiline("##description", ref description, 1024, new Vector2(450, 60));
+                ImGui.InputTextMultiline("##description", ref description, 1024, new Vector2(450, 60) * T3Ui.UiScaleFactor);
 
                 FormInputs.AddHint("Duplicating creates a new operator and can't be undone — this clears the undo history.");
+            }
 
-                if (CustomComponents.DrawCtaButton("Duplicate", symbolNamesValid))
-                {
-                    if(!SymbolUiRegistry.TryGetSymbolUi(symbolGuid, out var compositionSymbolUi))
-                        throw new InvalidOperationException($"Failed to find symbol ui for {symbolGuid}");
-                    
-                    var position = selectedChildUis.First().PosOnCanvas + new Vector2(0, 100);
-
-                    Duplicate.DuplicateAsNewType(compositionSymbolUi, _projectToCopyTo, 
-                                                 selectedChildUis.First().SymbolChild.Symbol.Id, newTypeName, nameSpace, description,
-                                                 position);
-                    
-                    result = ChangeSymbol.SymbolModificationResults.StructureChanged;
-                    T3Ui.Save(false);
-                    ImGui.CloseCurrentPopup();
-                    _completedReloadPrompt = false;
-                    Closed?.Invoke();
-                }
-
-                ImGui.SameLine();
+            if (hasTargetProject)
+            {
+                AlignCtaButtons("Cancel", "Duplicate");
+            }
+            else
+            {
+                AlignCtaButtons("Cancel");
             }
 
             if (CustomComponents.DrawCtaButton("Cancel", Icon.None, CustomComponents.ButtonStates.Emphasized))
@@ -114,6 +123,47 @@ internal sealed class DuplicateSymbolDialog : ModalDialog
                 ImGui.CloseCurrentPopup();
                 _completedReloadPrompt = false;
                 Closed?.Invoke();
+            }
+
+            if (hasTargetProject)
+            {
+                ImGui.SameLine();
+                if (CustomComponents.DrawCtaButton("Duplicate", symbolNamesValid && !isBlocked))
+                {
+                    if(!SymbolUiRegistry.TryGetSymbolUi(symbolGuid, out var compositionSymbolUi))
+                        throw new InvalidOperationException($"Failed to find symbol ui for {symbolGuid}");
+                    
+                    var position = selectedChildUis.First().PosOnCanvas + new Vector2(0, 100);
+
+                    var newSymbol = Duplicate.DuplicateAsNewType(compositionSymbolUi, _projectToCopyTo,
+                                                                 selectedChildUis.First().SymbolChild.Symbol.Id, newTypeName, nameSpace, description,
+                                                                 position, out var failureReason);
+
+                    if (newSymbol == null)
+                    {
+                        BlockingWindow.Instance.ShowMessageBox($"""
+                                                                Sadly the duplicated operator could not be compiled.
+
+                                                                Potential reasons:
+                                                                - The operator uses helper classes that are internal to its package
+                                                                  and can't be accessed from another project.
+                                                                - The target project does not reference the operator's package.
+                                                                - A name clashes with a reserved word or a known core type.
+
+                                                                {failureReason}
+                                                                """,
+                                                               "Can't duplicate operator");
+                    }
+                    else
+                    {
+                        result = ChangeSymbol.SymbolModificationResults.StructureChanged;
+                        T3Ui.Save(false);
+                    }
+
+                    ImGui.CloseCurrentPopup();
+                    _completedReloadPrompt = false;
+                    Closed?.Invoke();
+                }
             }
 
             EndDialogContent();
@@ -131,4 +181,6 @@ internal sealed class DuplicateSymbolDialog : ModalDialog
     private EditableSymbolProject? _projectToCopyTo;
     private bool _completedReloadPrompt;
     private Guid _selectedSymbolId;
+    private EditableSymbolProject? _checkedProject;
+    private string? _blockReason;
 }

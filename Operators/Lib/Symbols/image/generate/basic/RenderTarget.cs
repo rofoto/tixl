@@ -1,14 +1,102 @@
-using SharpDX.Direct3D;
-using SharpDX.Direct3D11;
+using T3.Graphics.Compat;
+using T3.Core.Rendering;
+using T3.Core.Operator.Interfaces;
 using T3.Core.Utils;
-using Device = SharpDX.Direct3D11.Device;
+using T3.Graphics;
+using Device = T3.Graphics.Compat.Device;
 using Utilities = T3.Core.Utils.Utilities;
 
 namespace Lib.image.generate.basic;
 
 [Guid("f9fe78c5-43a6-48ae-8e8c-6cdbbc330dd1")]
-internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvider
+internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvider, IReleasableGpuResources
 {
+    /** An extra target beside the color buffer (normals, velocity, material), with its MSAA resolve. */
+    private sealed class ColorAttachment(string name, Format format)
+    {
+        public RenderTargetView Rtv => _multiSampledRtv;
+
+        /** The resolved texture with MSAA, the rendered one without. */
+        public Texture2D Texture => _resolved ?? _multiSampled;
+
+        public long SizeInBytes => RenderTarget.SizeInBytes(_multiSampled) + RenderTarget.SizeInBytes(_resolved);
+
+        /** Returns true if the textures were recreated. */
+        public bool Update(Device device, Int2 size, int sampleCount, int mipLevels, bool required, Instance owner)
+        {
+            if (!required)
+            {
+                Dispose();
+                return false;
+            }
+
+            var isUpToDate = _multiSampled != null
+                             && _multiSampled.Description.Width == size.Width
+                             && _multiSampled.Description.Height == size.Height
+                             && _multiSampled.Description.SampleDescription.Count == sampleCount;
+            if (isUpToDate)
+                return false;
+
+            Dispose();
+            var downSamplingRequired = sampleCount > 1;
+            try
+            {
+                _multiSampled = Texture2D.CreateTexture2D(CreateDescription(size, downSamplingRequired ? 1 : mipLevels, sampleCount));
+                _multiSampledRtv = new RenderTargetView(device, _multiSampled);
+
+                if (downSamplingRequired)
+                    _resolved = Texture2D.CreateTexture2D(CreateDescription(size, mipLevels, 1));
+            }
+            catch (Exception e)
+            {
+                Dispose();
+                Log.Error($"Error creating {name} buffer: {e.Message}", owner);
+            }
+
+            return true;
+        }
+
+        public void Clear(DeviceContext deviceContext, Vector4 clearValue)
+        {
+            if (_multiSampledRtv != null)
+                deviceContext.ClearRenderTargetView(_multiSampledRtv, clearValue);
+        }
+
+        public void Resolve(DeviceContext deviceContext)
+        {
+            if (_multiSampled != null && _resolved != null)
+                deviceContext.ResolveSubresource(_multiSampled, 0, _resolved, 0, _resolved.Description.Format);
+        }
+
+        public void Dispose()
+        {
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledRtv);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampled);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolved);
+        }
+
+        private Texture2DDescription CreateDescription(Int2 size, int mipLevels, int sampleCount)
+        {
+            return new Texture2DDescription
+                       {
+                           ArraySize = 1,
+                           BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+                           CpuAccessFlags = CpuAccessFlags.None,
+                           Format = format,
+                           Width = size.Width,
+                           Height = size.Height,
+                           MipLevels = mipLevels,
+                           OptionFlags = ResourceOptionFlags.None,
+                           SampleDescription = new SampleDescription(sampleCount, 0),
+                           Usage = ResourceUsage.Default
+                       };
+        }
+
+        private Texture2D _multiSampled;
+        private RenderTargetView _multiSampledRtv;
+        private Texture2D _resolved;
+    }
+
     [Output(Guid = "7A4C4FEB-BE2F-463E-96C6-CD9A6BAD77A2")]
     public readonly Slot<Texture2D> ColorBuffer = new();
 
@@ -18,12 +106,28 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
     [Output(Guid = "1CAEFB48-D7FB-40C1-B5B5-C2CF5837DFA9")]
     public readonly Slot<Texture2D> NormalBuffer = new();
 
+    /** Screen-space motion from draws that write it; layout in shared/velocity-functions.hlsl. */
+    [Output(Guid = "1c9e78c4-af13-4688-ab51-50360d738f07")]
+    public readonly Slot<Texture2D> VelocityBuffer = new();
+
+    /** Unlit surface color of PBR draws (rgb) and their occlusion (a). */
+    [Output(Guid = "6df4a69f-917a-4fcb-9fea-d40226b05192")]
+    public readonly Slot<Texture2D> BaseColorBuffer = new();
+
+    /** Roughness, metalness and specular of PBR draws (rgb), and how much of the pixel they cover (a, 0 = not relightable). */
+    [Output(Guid = "e26a28c5-61bd-46d4-9b1b-41bdef8a6435")]
+    public readonly Slot<Texture2D> MaterialBuffer = new();
+
     public RenderTarget()
     {
         ColorBuffer.UpdateAction += Update;
         DepthBuffer.UpdateAction += Update;
         NormalBuffer.UpdateAction += Update;
+        VelocityBuffer.UpdateAction += Update;
+        BaseColorBuffer.UpdateAction += Update;
+        MaterialBuffer.UpdateAction += Update;
         SetupResolveShaderResources();
+        ReleasableGpuResources.Register(this);
 
         lock (_lock)
         {
@@ -45,10 +149,16 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
         var generateMips = GenerateMips.GetValue(context);
         var withDepthBuffer = WithDepthBuffer.GetValue(context);
         var withNormalBuffer = WithNormalBuffer.GetValue(context);
+        var withVelocityBuffer = WithVelocityBuffer.GetValue(context);
+        var withMaterialBuffer = WithMaterialBuffer.GetValue(context);
         var clear = Clear.GetValue(context);
         var clearColor = ClearColor.GetValue(context);
         var reference = TextureReference.GetValue(context);
         var enableUpdate = EnableUpdate.GetValue(context);
+
+        // A re-render reproduces the content only if every update starts from a cleared target and nothing
+        // outside reads the textures through the reference.
+        _isRebuildable = clear && enableUpdate && !TextureReference.HasInputConnections;
             
         if (size.Width == 0 || size.Height == 0)
         {
@@ -71,7 +181,8 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             TextureFormat.SetTypedInputValue(textureFormat);
         }
             
-        var formatChanged = UpdateTextures(device, size, textureFormat, withDepthBuffer ? Format.R32_Typeless : Format.Unknown, generateMips, withNormalBuffer);
+        var formatChanged = UpdateTextures(device, size, textureFormat, withDepthBuffer ? Format.R32_Typeless : Format.Unknown, generateMips, withNormalBuffer, withVelocityBuffer,
+                                           withMaterialBuffer);
 
         if (formatChanged || enableUpdate)
         {
@@ -79,11 +190,9 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
 
             // Save settings in context
             var prevRequestedResolution = context.RequestedResolution;
-            var prevViewports = deviceContext.Rasterizer.GetViewports<RawViewportF>();
-            
-            // We only use 3 render targets
-            const int RtCount = 3;//OutputMergerStage.SimultaneousRenderTargetCount; // 8
-            var prevTargets = deviceContext.OutputMerger.GetRenderTargets(RtCount, out var prevDsv);
+
+            // Saved in one go, and popped further down; the facade tracks the state itself.
+            deviceContext.PushState(StateGroups.Rasterizer | StateGroups.OutputMerger);
             
             var prevObjectToWorld = context.ObjectToWorld;
             var prevWorldToCamera = context.WorldToCamera;
@@ -96,11 +205,23 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             context.ForegroundColor = Vector4.One;
                 
                 
-            deviceContext.Rasterizer.SetViewport(new SharpDX.Viewport(0, 0, size.Width, size.Height, 0.0f, 1.0f));
-            // Set render targets - include normal buffer if requested
-            if (withNormalBuffer && _multiSampledNormalBufferRtv != null)
+            deviceContext.Rasterizer.SetViewport(new T3.Graphics.Viewport(0, 0, size.Width, size.Height, 0.0f, 1.0f));
+            // Draws write normals to SV_Target1, velocity to SV_Target2, base color and material to SV_Target3/4. Each
+            // later target keeps the earlier ones bound: the Vulkan backend packs bound targets, which would shift slots.
+            if (withMaterialBuffer && _normalTarget.Rtv != null && _velocityTarget.Rtv != null && _baseColorTarget.Rtv != null
+                && _materialTarget.Rtv != null)
             {
-                deviceContext.OutputMerger.SetTargets(_multiSampledDepthBufferDsv, _multiSampledColorBufferRtv, _multiSampledNormalBufferRtv);
+                deviceContext.OutputMerger.SetTargets(_multiSampledDepthBufferDsv, _multiSampledColorBufferRtv, _normalTarget.Rtv,
+                                                      _velocityTarget.Rtv, _baseColorTarget.Rtv, _materialTarget.Rtv);
+            }
+            else if (withVelocityBuffer && _normalTarget.Rtv != null && _velocityTarget.Rtv != null)
+            {
+                deviceContext.OutputMerger.SetTargets(_multiSampledDepthBufferDsv, _multiSampledColorBufferRtv, _normalTarget.Rtv,
+                                                      _velocityTarget.Rtv);
+            }
+            else if (withNormalBuffer && _normalTarget.Rtv != null)
+            {
+                deviceContext.OutputMerger.SetTargets(_multiSampledDepthBufferDsv, _multiSampledColorBufferRtv, _normalTarget.Rtv);
             }
             else
             {
@@ -113,12 +234,12 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             {
                 try
                 {
-                    deviceContext.ClearRenderTargetView(_multiSampledColorBufferRtv, new SharpDX.Color(clearColor.X, clearColor.Y, clearColor.Z, clearColor.W));
+                    deviceContext.ClearRenderTargetView(_multiSampledColorBufferRtv, new Vector4(clearColor.X, clearColor.Y, clearColor.Z, clearColor.W));
 
-                    if (_multiSampledNormalBufferRtv != null)
-                    {
-                        deviceContext.ClearRenderTargetView(_multiSampledNormalBufferRtv, new SharpDX.Color(0.0f, 0.0f, 0.0f, 1.0f));
-                    }
+                    _normalTarget.Clear(deviceContext, new Vector4(0.0f, 0.0f, 0.0f, 1.0f));
+                    _velocityTarget.Clear(deviceContext, Vector4.Zero);
+                    _baseColorTarget.Clear(deviceContext, Vector4.Zero);
+                    _materialTarget.Clear(deviceContext, Vector4.Zero);
 
 
                     if (_multiSampledDepthBufferDsv != null)
@@ -139,16 +260,27 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             // Set default values for new sub tree
             context.RequestedResolution = size;
             context.SetDefaultCamera();
+            if (EvaluationContext.NotifyResolutionWrite(ref _lastWrittenResolution, ref _lastResolutionWriteFrame, size))
+            {
+                DirtyFlag.GlobalInvalidationTick++;
+                Command.InvalidateGraph();
+            }
 
             if (TextureReference.HasInputConnections && TextureReference != null)
             {
                 reference.ColorTexture = ColorTexture;
                 reference.DepthTexture = DepthTexture;
-                reference.NormalTexture = NormalTexture;
+                reference.NormalTexture = _normalTarget.Texture;
             }
 
-            // Render
+            // Render; draws keep velocity history only when this target can take it.
+            var keepRenderPass = context.RenderPass;
+            context.RenderPass.VelocityRequested = withVelocityBuffer;
+            context.RenderPass.MaterialRequested = withMaterialBuffer;
+            context.RenderPass.RenderedCamera = null;
             Command.GetValue(context);
+            _bundle.Camera = context.RenderPass.RenderedCamera;
+            context.RenderPass = keepRenderPass;
 
             // Restore context
             context.BypassCameras = keepCameraBypass;
@@ -158,8 +290,7 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             context.RequestedResolution = prevRequestedResolution;
             context.BackgroundColor = keepBackgroundColor;
             context.ForegroundColor = keepForegroundColor;
-            deviceContext.Rasterizer.SetViewports(prevViewports);
-            deviceContext.OutputMerger.SetTargets(prevDsv, prevTargets);
+            deviceContext.PopState();
             //deviceContext.OutputMerger.SetTargets(prevDepthStencilView, prevTargets);
                 
 
@@ -177,14 +308,10 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
                         ResolveDepthBuffer();
                     }
 
-                    // Resolve normal buffer if it exists
-                    if (withNormalBuffer && _multiSampledNormalBuffer != null && _resolvedNormalBuffer != null)
-                    {
-                        device.ImmediateContext.ResolveSubresource(_multiSampledNormalBuffer,
-                                                                   0,
-                                                                   _resolvedNormalBuffer, 0,
-                                                                   _resolvedNormalBuffer.Description.Format);
-                    }
+                    _normalTarget.Resolve(device.ImmediateContext);
+                    _velocityTarget.Resolve(device.ImmediateContext);
+                    _baseColorTarget.Resolve(device.ImmediateContext);
+                    _materialTarget.Resolve(device.ImmediateContext);
                 }
                 catch (Exception e)
                 {
@@ -204,21 +331,32 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
                 }
             }
 
-            // Clean up ref counts for RTVs
-            for (var i = 0; i < prevTargets.Length; i++)
-            {
-                prevTargets[i]?.Dispose();
-            }
-
-            prevDsv?.Dispose();
         }
             
+        // The color image carries the other buffers, so one connection hands a post effect the whole render.
+        // Off by default: image effects render through internal targets whose depth means nothing to their consumers.
+        if (AttachBundle.GetValue(context) && ColorTexture != null)
+        {
+            _bundle.Depth = withDepthBuffer ? DepthTexture : null;
+            _bundle.Normal = _normalTarget.Texture;
+            _bundle.Velocity = _velocityTarget.Texture;
+            _bundle.BaseColor = _baseColorTarget.Texture;
+            _bundle.Material = _materialTarget.Texture;
+            ColorTexture.Bundle = _bundle;
+        }
+
         ColorBuffer.Value = ColorTexture;
         ColorBuffer.DirtyFlag.Clear();
         DepthBuffer.Value = DepthTexture;
         DepthBuffer.DirtyFlag.Clear();
-        NormalBuffer.Value = NormalTexture;
+        NormalBuffer.Value = _normalTarget.Texture;
         NormalBuffer.DirtyFlag.Clear();
+        VelocityBuffer.Value = _velocityTarget.Texture;
+        VelocityBuffer.DirtyFlag.Clear();
+        BaseColorBuffer.Value = _baseColorTarget.Texture;
+        BaseColorBuffer.DirtyFlag.Clear();
+        MaterialBuffer.Value = _materialTarget.Texture;
+        MaterialBuffer.DirtyFlag.Clear();
 
         _statsCount++;
         _statsCountPixels += size.Height * size.Width;
@@ -264,9 +402,7 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
         var device = ResourceManager.Device;
         var deviceContext = device.ImmediateContext;
         var csStage = deviceContext.ComputeShader;
-        var prevShader = csStage.Get();
-        var prevUavs = csStage.GetUnorderedAccessViews(0, 1);
-        var prevSrvs = csStage.GetShaderResources(0, 1);
+        deviceContext.PushState(StateGroups.ComputeShader);
 
         csStage.Set(resolveShader);
 
@@ -277,13 +413,11 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
         var dispatchCountY = (_multiSampledDepthBuffer.Description.Height / threadNumY) + 1;
         deviceContext.Dispatch(dispatchCountX, dispatchCountY, 1);
             
-        // Restore prev setup
-        csStage.SetUnorderedAccessView(0, prevUavs[0]);
-        csStage.SetShaderResource(0, prevSrvs[0]);
-        csStage.Set(prevShader);
+        deviceContext.PopState();
     }
 
-    private bool UpdateTextures(Device device, Int2 size, Format colorFormat, Format depthFormat, bool generateMips, bool withNormalBuffer)
+    private bool UpdateTextures(Device device, Int2 size, Format colorFormat, Format depthFormat, bool generateMips, bool withNormalBuffer,
+                                bool withVelocityBuffer, bool withMaterialBuffer)
     {
         var w = Math.Max(size.Width, size.Height);
         var mipLevels = generateMips ? (int)MathUtils.Log2(w) + 1 : 1;
@@ -300,10 +434,11 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
         if (colorFormatChanged)
         {
             wasChanged = true;
+            _statsCountReallocations++;
             // Color / Multi sampling
-            Utilities.Dispose(ref _multiSampledColorBufferSrv);
-            Utilities.Dispose(ref _multiSampledColorBufferRtv);
-            Utilities.Dispose(ref _multiSampledColorBuffer);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBufferSrv);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBufferRtv);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBuffer);
 
             try
             {
@@ -340,17 +475,17 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             catch (Exception e)
             {
                 Log.Error("Error creating color render target." + e.Message, this);
-                Utilities.Dispose(ref _multiSampledColorBufferSrv);
-                Utilities.Dispose(ref _multiSampledColorBufferRtv);
-                Utilities.Dispose(ref _multiSampledColorBuffer);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBufferSrv);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBufferRtv);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBuffer);
             }
 
             // Color / Down sampled
             if (_resolvedColorBuffer != null)
             {
-                Utilities.Dispose(ref _resolvedColorBufferSrv);
-                Utilities.Dispose(ref _resolvedColorBufferRtv);
-                Utilities.Dispose(ref _resolvedColorBuffer);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBufferSrv);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBufferRtv);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBuffer);
             }
 
             if (DownSamplingRequired)
@@ -379,106 +514,20 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
                 catch
                 {
                     Log.Error("Error creating color render target.", this);
-                    Utilities.Dispose(ref _resolvedColorBufferSrv);
-                    Utilities.Dispose(ref _resolvedColorBufferRtv);
-                    Utilities.Dispose(ref _resolvedColorBuffer);
+                    T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBufferSrv);
+                    T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBufferRtv);
+                    T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBuffer);
                 }
             }
 
             _wasClearedOnce = false;
         }
 
-        var normalRequired = withNormalBuffer;
-        var normalInitialized = _multiSampledNormalBuffer != null;
-
-        var normalFormatChanged = (_multiSampledNormalBuffer == null)
-                                  || _multiSampledNormalBuffer.Description.Width != size.Width
-                                  || _multiSampledNormalBuffer.Description.Height != size.Height
-                                  || _multiSampledNormalBuffer.Description.SampleDescription.Count != _sampleCount;
-
-        if (normalFormatChanged || (!normalRequired && normalInitialized))
-        {
-            Utilities.Dispose(ref _multiSampledNormalBufferRtv);
-            Utilities.Dispose(ref _resolvedNormalBufferRtv);
-            Utilities.Dispose(ref _resolvedNormalBufferSrv);
-            Utilities.Dispose(ref _multiSampledNormalBuffer);
-            Utilities.Dispose(ref _resolvedNormalBuffer);
-        }
-
-        if (normalRequired && (normalFormatChanged || !normalInitialized))
-        {
-            wasChanged = true;
-
-            // Normal / Multi sampled
-            try
-            {
-                _multiSampledNormalBuffer = Texture2D.CreateTexture2D(
-                    new Texture2DDescription
-                        {
-                            ArraySize = 1,
-                            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-                            CpuAccessFlags = CpuAccessFlags.None,
-                            Format = Format.R16G16B16A16_Float,
-                            Width = size.Width,
-                            Height = size.Height,
-                            MipLevels = DownSamplingRequired ? 1 : mipLevels,
-                            OptionFlags = ResourceOptionFlags.None,
-                            SampleDescription = new SampleDescription(_sampleCount, 0),
-                            Usage = ResourceUsage.Default
-                        });
-                _multiSampledNormalBufferRtv = new RenderTargetView(device, _multiSampledNormalBuffer);
-            }
-            catch (Exception e)
-            {
-                Utilities.Dispose(ref _multiSampledNormalBuffer);
-                Utilities.Dispose(ref _multiSampledNormalBufferRtv);
-                Log.Error("Error creating multisampled normal buffer: " + e.Message, this);
-            }
-
-            // Normal / Resolved (for MSAA)
-            if (DownSamplingRequired)
-            {
-                try
-                {
-                    _resolvedNormalBuffer = Texture2D.CreateTexture2D(
-                        new Texture2DDescription
-                            {
-                                ArraySize = 1,
-                                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-                                CpuAccessFlags = CpuAccessFlags.None,
-                                Format = Format.R16G16B16A16_Float,
-                                Width = size.Width,
-                                Height = size.Height,
-                                MipLevels = mipLevels,
-                                OptionFlags = ResourceOptionFlags.None,
-                                SampleDescription = new SampleDescription(1, 0),
-                                Usage = ResourceUsage.Default
-                            });
-
-                    _resolvedNormalBufferSrv = new ShaderResourceView(device, _resolvedNormalBuffer);
-                    _resolvedNormalBufferRtv = new RenderTargetView(device, _resolvedNormalBuffer);
-                }
-                catch (Exception e)
-                {
-                    Utilities.Dispose(ref _resolvedNormalBuffer);
-                    Utilities.Dispose(ref _resolvedNormalBufferSrv);
-                    Utilities.Dispose(ref _resolvedNormalBufferRtv);
-                    Log.Error("Error creating resolved normal buffer: " + e.Message, this);
-                }
-            }
-            else
-            {
-                // For non-MSAA, create SRV for the multisampled buffer
-                try
-                {
-                    _resolvedNormalBufferSrv = new ShaderResourceView(device, _multiSampledNormalBuffer);
-                }
-                catch (Exception e)
-                {
-                    Log.Error("Error creating normal buffer SRV: " + e.Message, this);
-                }
-            }
-        }
+        wasChanged |= _normalTarget.Update(device, size, _sampleCount, mipLevels, withNormalBuffer || withVelocityBuffer || withMaterialBuffer,
+                                           this);
+        wasChanged |= _velocityTarget.Update(device, size, _sampleCount, mipLevels, withVelocityBuffer || withMaterialBuffer, this);
+        wasChanged |= _baseColorTarget.Update(device, size, _sampleCount, mipLevels, withMaterialBuffer, this);
+        wasChanged |= _materialTarget.Update(device, size, _sampleCount, mipLevels, withMaterialBuffer, this);
 
         // Depth buffer handling
         var depthRequired = depthFormat != Format.Unknown;
@@ -492,11 +541,11 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
 
         if (depthFormatChanged || (!depthRequired && depthInitialized))
         {
-            Utilities.Dispose(ref _multiSampledDepthBufferDsv);
-            Utilities.Dispose(ref _multiSampledDepthBufferSrv);
-            Utilities.Dispose(ref _multiSampledDepthBuffer);
-            Utilities.Dispose(ref _resolvedDepthBufferUav);
-            Utilities.Dispose(ref _resolvedDepthBuffer);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBufferDsv);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBufferSrv);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBuffer);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedDepthBufferUav);
+            T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedDepthBuffer);
         }
 
         if (depthRequired && (depthFormatChanged || !depthInitialized))
@@ -541,9 +590,9 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
             }
             catch
             {
-                Utilities.Dispose(ref _multiSampledDepthBufferDsv);
-                Utilities.Dispose(ref _multiSampledDepthBufferSrv);
-                Utilities.Dispose(ref _multiSampledDepthBuffer);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBufferDsv);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBufferSrv);
+                T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBuffer);
                 Log.Error("Error  creating multisampled depth/stencil buffer.", this);
             }
 
@@ -570,8 +619,8 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
                 }
                 catch
                 {
-                    Utilities.Dispose(ref _resolvedDepthBufferUav);
-                    Utilities.Dispose(ref _resolvedDepthBuffer);
+                    T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedDepthBufferUav);
+                    T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedDepthBuffer);
                     Log.Error("Error creating depth/stencil downsampling buffer.", this);
                 }
             }
@@ -581,38 +630,83 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
     }
 
 
+    public long ReleasableBytes => SizeInBytes(_multiSampledColorBuffer) + SizeInBytes(_resolvedColorBuffer)
+                                   + SizeInBytes(_multiSampledDepthBuffer) + SizeInBytes(_resolvedDepthBuffer)
+                                   + _normalTarget.SizeInBytes + _velocityTarget.SizeInBytes
+                                   + _baseColorTarget.SizeInBytes + _materialTarget.SizeInBytes;
+
+    public bool TryReleaseGpuResources()
+    {
+        if (!_isRebuildable || _multiSampledColorBuffer == null)
+            return false;
+
+        DisposeTextures();
+        _wasClearedOnce = false;
+
+        // The textures are gone; consumers pulling before the next update must not get them.
+        ColorBuffer.Value = null;
+        DepthBuffer.Value = null;
+        NormalBuffer.Value = null;
+        VelocityBuffer.Value = null;
+        BaseColorBuffer.Value = null;
+        MaterialBuffer.Value = null;
+        ColorBuffer.DirtyFlag.ForceInvalidate();
+        DepthBuffer.DirtyFlag.ForceInvalidate();
+        NormalBuffer.DirtyFlag.ForceInvalidate();
+        VelocityBuffer.DirtyFlag.ForceInvalidate();
+        BaseColorBuffer.DirtyFlag.ForceInvalidate();
+        MaterialBuffer.DirtyFlag.ForceInvalidate();
+        return true;
+    }
+
+    private static long SizeInBytes(Texture2D texture)
+    {
+        if (texture == null)
+            return 0;
+
+        var description = texture.Description;
+        var bytes = (long)description.Width * description.Height
+                    * Math.Max(1, FormatSizes.BytesPerPixel(description.Format))
+                    * Math.Max(1, description.SampleDescription.Count);
+
+        // A full mip chain adds a third.
+        return description.MipLevels > 1 ? bytes * 4 / 3 : bytes;
+    }
+
     protected override void Dispose(bool isDisposing)
     {
         if (!isDisposing)
             return;
 
-        //Log.Debug("Disposing RenderTarget", this);
-        
-        Utilities.Dispose(ref _multiSampledColorBuffer);
-        Utilities.Dispose(ref _multiSampledColorBufferSrv);
-        Utilities.Dispose(ref _multiSampledColorBufferRtv);
+        ReleasableGpuResources.Unregister(this);
+        DisposeTextures();
+    }
 
-        Utilities.Dispose(ref _resolvedColorBuffer);
-        Utilities.Dispose(ref _resolvedColorBufferSrv);
-        Utilities.Dispose(ref _resolvedColorBufferRtv);
+    private void DisposeTextures()
+    {
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBuffer);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBufferSrv);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledColorBufferRtv);
 
-        Utilities.Dispose(ref _multiSampledDepthBuffer);
-        Utilities.Dispose(ref _multiSampledDepthBufferDsv);
-        Utilities.Dispose(ref _multiSampledDepthBufferSrv);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBuffer);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBufferSrv);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedColorBufferRtv);
 
-        Utilities.Dispose(ref _resolvedDepthBuffer);
-        Utilities.Dispose(ref _resolvedDepthBufferUav);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBuffer);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBufferDsv);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _multiSampledDepthBufferSrv);
 
-        Utilities.Dispose(ref _resolvedNormalBuffer);
-        Utilities.Dispose(ref _resolvedNormalBufferSrv);
-        Utilities.Dispose(ref _resolvedNormalBufferRtv);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedDepthBuffer);
+        T3.Graphics.Compat.GraphicsUtilities.Dispose(ref _resolvedDepthBufferUav);
 
-        Utilities.Dispose(ref _multiSampledNormalBuffer);
-        Utilities.Dispose(ref _multiSampledNormalBufferRtv);
+        _normalTarget.Dispose();
+        _velocityTarget.Dispose();
+        _baseColorTarget.Dispose();
+        _materialTarget.Dispose();
     }
     
 
-    private enum Samples
+    internal enum Samples
     {
         No_MSAA = 1,
         MSAA_2Samples =2,
@@ -635,18 +729,19 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
     private Texture2D _resolvedDepthBuffer;
     private UnorderedAccessView _resolvedDepthBufferUav;
 
-    private Texture2D _resolvedNormalBuffer;
-    private ShaderResourceView _resolvedNormalBufferSrv;
-    private RenderTargetView _resolvedNormalBufferRtv;
-
-    private Texture2D _multiSampledNormalBuffer;
-    private RenderTargetView _multiSampledNormalBufferRtv;
+    private readonly RenderBundle _bundle = new();
+    private readonly ColorAttachment _normalTarget = new("normal", Format.R16G16B16A16_Float);
+    private readonly ColorAttachment _velocityTarget = new("velocity", Format.R16G16B16A16_Float);
+    private readonly ColorAttachment _baseColorTarget = new("base color", Format.R8G8B8A8_UNorm);
+    private readonly ColorAttachment _materialTarget = new("material", Format.R8G8B8A8_UNorm);
  
     private bool _wasClearedOnce;
+    private bool _isRebuildable;
+    private Int2 _lastWrittenResolution;
+    private int _lastResolutionWriteFrame = -1;
 
     private Texture2D ColorTexture => _sampleCount > 1 ? _resolvedColorBuffer : _multiSampledColorBuffer ;
     private Texture2D DepthTexture => _sampleCount > 1 ? _resolvedDepthBuffer : _multiSampledDepthBuffer;
-    private Texture2D NormalTexture => _sampleCount > 1 ? _resolvedNormalBuffer : _multiSampledNormalBuffer;
     private bool DownSamplingRequired => _sampleCount > 1;
     private int _sampleCount;
 
@@ -677,6 +772,16 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
     [Input(Guid = "3782E42E-6A36-4BA2-AAA2-3EE401A3CDF1")]
     public readonly InputSlot<bool> WithNormalBuffer = new();
 
+    [Input(Guid = "db4ac4e3-2dd9-4f88-982b-a2e71dcb29f6")]
+    public readonly InputSlot<bool> WithVelocityBuffer = new();
+
+    /** Base color and material targets for post effects that relight or reflect; also keeps normal and velocity. */
+    [Input(Guid = "e63bb9fb-208b-49d4-8500-aed1f6a74e18")]
+    public readonly InputSlot<bool> WithMaterialBuffer = new();
+
+    [Input(Guid = "269ab682-769a-4c9e-acf5-5791ea4735f3")]
+    public readonly InputSlot<bool> AttachBundle = new();
+
     [Input(Guid = "f0cf3325-4967-4419-9beb-036cd6dbfd6a")]
     public readonly InputSlot<bool> GenerateMips = new();
 
@@ -691,6 +796,7 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
         yield return ("RenderTargets", _statsCount);
         yield return ("with MSAA", _statsCountWithMsaa);
         yield return ("pixels", _statsCountPixels);
+        yield return ("target re-allocations", _statsCountReallocations);
     }
 
     private static readonly object _lock = new ();
@@ -700,9 +806,14 @@ internal sealed class RenderTarget : Instance<RenderTarget>, IRenderStatsProvide
         _statsCount = 0;
         _statsCountPixels = 0;
         _statsCountWithMsaa = 0;
+        _statsCountReallocations = 0;
     }
         
     private static int _statsCount;
+
+    /** Re-allocating a target every frame costs far more than drawing into it, and only shows up as a slow
+        frame — so consumers asking for different sizes in turn is worth counting rather than guessing at. */
+    private static int _statsCountReallocations;
     private static int _statsCountWithMsaa;
     private static int _statsCountPixels;
     private static bool _registeredStats;

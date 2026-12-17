@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <Import Project="$(SolutionDir)/Tixl.props" />
     <PropertyGroup>
-        <TargetFramework>$(TixlNetFrameworkVersion)</TargetFramework>
+        <TargetFramework>$(TixlNetCoreFrameworkVersion)</TargetFramework>
         <VersionPrefix>$(TixlVersion)</VersionPrefix>
         <VersionSuffix>$(TixlVersionSuffix)</VersionSuffix>
         <InformationalVersion>$(Version)</InformationalVersion>
@@ -16,7 +16,7 @@
         <ApplicationIcon>..\EditorResources\images\t3.ico</ApplicationIcon>
         <RootNamespace>T3.Editor</RootNamespace>
         <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
-        <RuntimeIdentifiers>win-x64;linux-x64;osx-x64</RuntimeIdentifiers>
+        <RuntimeIdentifiers>win-x64;linux-x64;osx-arm64</RuntimeIdentifiers>
         <EnableUnsafeBinaryFormatterSerialization>true</EnableUnsafeBinaryFormatterSerialization>
         <Deterministic>true</Deterministic>
         <Configurations>Debug;Release</Configurations>
@@ -48,6 +48,14 @@
     <PackageOutputPath>$(SolutionDir)packages\$(Configuration)</PackageOutputPath> -->
     </PropertyGroup>
 
+    <!-- Release tarballs pass TixlEditorRuntime (e.g. linux-x64) to bundle the .NET runtime: the editor then starts on
+         systems without .NET and can explain which dependencies are missing instead of failing silently. -->
+    <PropertyGroup Condition="'$(TixlEditorRuntime)' != ''">
+        <RuntimeIdentifier>$(TixlEditorRuntime)</RuntimeIdentifier>
+        <SelfContained>true</SelfContained>
+        <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    </PropertyGroup>
+
     <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
         <DefineConstants>TRACE</DefineConstants>
         <DebugType>full</DebugType>
@@ -66,9 +74,7 @@
             <NoWarn>NU1701</NoWarn>
         </PackageReference>
         <PackageReference Include="Sentry" Version="6.8.0" />
-        <PackageReference Include="SharpDX.Desktop" Version="4.2.0">
-            <NoWarn>NU1701</NoWarn>
-        </PackageReference>
+        <PackageReference Include="StbImageWriteSharp" Version="1.16.7" />
         <PackageReference Include="System.Management" Version="10.0.10" />
         <PackageReference Include="System.Runtime.Serialization.Formatters" Version="10.0.10" />
     </ItemGroup>
@@ -77,9 +83,14 @@
     <!-- ======================= Project References =========================== -->
     <ItemGroup>
         <ProjectReference Include="..\Core\Core.csproj" />
+    <ProjectReference Include="..\Graphics\Graphics.csproj" />
+    <ProjectReference Include="..\Graphics.D3D11\Graphics.D3D11.csproj" />
+    <ProjectReference Include="..\Graphics.Vulkan\Graphics.Vulkan.csproj" />
+    <ProjectReference Include="..\Graphics.Compat\Graphics.Compat.csproj" />
+    <ProjectReference Include="..\SdlPlatform\SdlPlatform.csproj" />
         <ProjectReference Include="..\IoServices\IoServices.csproj" />
+        <ProjectReference Include="..\OperatorCompiler\OperatorCompiler.csproj" />
         <ProjectReference Include="..\Logging\Logging.csproj" />
-        <ProjectReference Include="..\MsForms\MsForms.csproj" />
         <ProjectReference Include="..\SilkWindows\SilkWindows.csproj" />
     </ItemGroup>
     <!-- ===============================//======================================= -->
@@ -89,8 +100,23 @@
     <!--This
     copies all files in the `dependencies` folder *directly* into the output directory-->
     <ItemGroup>
-        <Content Include="../Dependencies/**/*" Visible="false">
+        <Content Include="../Dependencies/**/*" Exclude="../Dependencies/linux-x64/**/*;../Dependencies/osx/**/*" Visible="false">
             <Link>%(RecursiveDir)%(Filename)%(Extension)</Link>
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
+    </ItemGroup>
+
+    <!-- Linux and macOS natives live in their own folders and are copied only there - the flat copy above
+         would otherwise drop them into a Windows build as dead weight. -->
+    <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+        <Content Include="../Dependencies/linux-x64/*.so" Visible="false">
+            <Link>%(Filename)%(Extension)</Link>
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
+    </ItemGroup>
+    <ItemGroup Condition="$([MSBuild]::IsOSPlatform('OSX'))">
+        <Content Include="../Dependencies/osx/*.dylib" Visible="false">
+            <Link>%(Filename)%(Extension)</Link>
             <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
         </Content>
     </ItemGroup>
@@ -167,24 +193,14 @@
 
     <!-- ======================== Operator Packages ========================== -->
 
-    <!-- Specify the operator packages in the Operators directory to be included in Release builds - 
-    their csproj file name should match their directory name -->
-    <ItemGroup>
-        <PackageNames Include="lib" />
-        <PackageNames Include="examples" />
-        <PackageNames Include="TypeOperators" />
-        <!-- <PackageNames Include="pixtur"/>-->
-        <PackageNames Include="unsplash" />
-        <PackageNames Include="skills" />
-        <PackageNames Include="spout" />
-        <PackageNames Include="ndi" />
-        <PackageNames Include="Video" />
-        <PackageNames Include="Io" />
-        <PackageNames Include="Mediapipe">
-            <Name>t3.mediapipe</Name>
-        </PackageNames>
-        <!-- Add more as needed -->
-    </ItemGroup>
+    <!-- Release builds include every operator package whose csproj declares TixlDistribution=Bundled and lists the
+         platform being built in TixlPlatforms (see CopyTixlOpProject). Optional packages are installed on demand. -->
+    <PropertyGroup>
+        <TixlBuildPlatform Condition="'$(TixlEditorRuntime)' != ''">$(TixlEditorRuntime)</TixlBuildPlatform>
+        <TixlBuildPlatform Condition="'$(TixlBuildPlatform)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">win-x64</TixlBuildPlatform>
+        <TixlBuildPlatform Condition="'$(TixlBuildPlatform)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">osx-arm64</TixlBuildPlatform>
+        <TixlBuildPlatform Condition="'$(TixlBuildPlatform)' == ''">linux-x64</TixlBuildPlatform>
+    </PropertyGroup>
     <PropertyGroup>
         <OperatorDirectoryName>Operators</OperatorDirectoryName>
     </PropertyGroup>
@@ -206,22 +222,35 @@
 
         <Message Importance="high" Text="Attempting to copy $(PackageName)..." />
 
-        <!-- Use XmlPeek to extract the version from the csproj file of the package -->
-        <!-- Left here as an example in case we need to use it for extracting the target framework
-        in the future -->
-        <!-- <XmlPeek XmlInputPath="$(SourceDir)/$(PackageName).csproj"
-        Query="//VersionPrefix/text()">
-             <Output TaskParameter="Result" ItemName="projVersion"/>
-         </XmlPeek>
-        <Message Importance="high" Text="Found version for $(PackageName): @(projVersion)"/>-->
-
-        <!-- Define the package build directory based on the version found
-            This should match the OutputPath defined by the project -->
+        <XmlPeek XmlInputPath="$(SourceDir)/$(PackageName).csproj" Query="//TixlDistribution/text()" Condition="Exists('$(SourceDir)/$(PackageName).csproj')">
+            <Output TaskParameter="Result" PropertyName="PackageDistribution" />
+        </XmlPeek>
+        <XmlPeek XmlInputPath="$(SourceDir)/$(PackageName).csproj" Query="//TixlPlatforms/text()" Condition="Exists('$(SourceDir)/$(PackageName).csproj')">
+            <Output TaskParameter="Result" PropertyName="PackagePlatforms" />
+        </XmlPeek>
         <PropertyGroup>
-            <PackageBuildDirectory>$(SourceDir)/.temp/bin/$(Configuration)/$(TixlNetFrameworkVersion)</PackageBuildDirectory>
+            <ShipPackage>false</ShipPackage>
+            <ShipPackage Condition="'$(PackageDistribution)' == 'Bundled' and $([System.String]::Copy(';$(PackagePlatforms);').Contains(';$(TixlBuildPlatform);'))">true</ShipPackage>
+        </PropertyGroup>
+        <Error Condition="Exists('$(SourceDir)/$(PackageName).csproj') and '$(PackageDistribution)' == ''"
+               Text="Operator package $(PackageName) declares no TixlDistribution (Bundled, Optional or DevOnly)." />
+        <Message Importance="high" Condition="'$(ShipPackage)' != 'true' and Exists('$(SourceDir)/$(PackageName).csproj')" Text="Skipping $(PackageName): $(PackageDistribution), platforms '$(PackagePlatforms)', building $(TixlBuildPlatform)" />
+
+        <!-- Packages don't share one target framework (platform-neutral ones target net10.0), so read each
+             package's own to find its build folder. -->
+        <XmlPeek XmlInputPath="$(SourceDir)/$(PackageName).csproj" Query="//TargetFramework/text()" Condition="Exists('$(SourceDir)/$(PackageName).csproj')">
+            <Output TaskParameter="Result" PropertyName="PackageTargetFramework" />
+        </XmlPeek>
+
+        <!-- This should match the OutputPath defined by the project -->
+        <PropertyGroup>
+            <PackageTargetFramework Condition="'$(PackageTargetFramework)' == ''">$(TixlNetFrameworkVersion)</PackageTargetFramework>
+            <PackageBuildDirectory>$(SourceDir)/.temp/bin/$(Configuration)/$(PackageTargetFramework)</PackageBuildDirectory>
         </PropertyGroup>
 
         <Message Importance="high" Text="Path for $(PackageName): $(PackageBuildDirectory)" />
+
+        <Error Condition="'$(ShipPackage)' == 'true' and !Exists('$(PackageBuildDirectory)/OperatorPackage.json')" Text="Operator package $(PackageName) has no Release build output at $(PackageBuildDirectory). Build the package before packaging Editor." />
 
         <ItemGroup>
             <ProjectFiles Include="$(PackageBuildDirectory)/**" />
@@ -232,12 +261,16 @@
         Directories="$(DestinationDir)/$(PackageName)/"/>-->
 
         <!-- Copy the files from the project directory to the export folder -->
-        <Copy SourceFiles="@(ProjectFiles)" DestinationFolder="$(DestinationDir)/$(PackageName)/%(RecursiveDir)" UseHardlinksIfPossible="true" />
+        <Copy SourceFiles="@(ProjectFiles)" DestinationFolder="$(DestinationDir)/$(PackageName)/%(RecursiveDir)" UseHardlinksIfPossible="true" Condition="'$(ShipPackage)' == 'true'" />
     </Target>
 
-    <!-- Invokes the above target for all of the packages defined by the PackageNames property -->
+    <!-- Invokes the above target for every operator package in the Operators folder -->
     <Target Name="CopyTixlOperators" AfterTargets="AfterBuild" Condition="'$(Configuration)' == 'Release'">
-        <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CopyTixlOpProject" Properties="PackageName=%(PackageNames.Identity);ParentFolder=$(OperatorDirectoryName)" />
+        <ItemGroup>
+            <OperatorPackageProjects Include="../$(OperatorDirectoryName)/*/*.csproj" />
+        </ItemGroup>
+        <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CopyTixlOpProject"
+                 Properties="PackageName=%(OperatorPackageProjects.Filename);ParentFolder=$(OperatorDirectoryName);TixlBuildPlatform=$(TixlBuildPlatform)" />
 
         <!-- special case for pixtur project being nested under Operators/user/ -->
         <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="CopyTixlOpProject" Properties="PackageName=pixtur;ParentFolder=$(OperatorDirectoryName)/user" />
@@ -252,4 +285,6 @@
     </Target>
 
     <!-- =========================//================================ -->
+    <!-- Reference assemblies and source generators for compiling operator projects without the .NET SDK -->
+    <Import Project="../OperatorCompiler/CompilerSupport.targets" />
 </Project>

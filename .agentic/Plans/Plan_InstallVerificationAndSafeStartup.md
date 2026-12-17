@@ -135,6 +135,23 @@ Independent of the rest of the plan. Lands in its own commit.
 **Tasks:**
 1. CLI flag `--safe` in `Program.Main`. Bypasses project-restore and forces full verification.
 2. New Start Menu shortcut added by InnoSetup — `TiXL (Safe Mode).lnk` pointing at the same exe with `--safe`.
+2b. On Linux the equivalent is a **Desktop Action** in the existing `app.tixl.TiXL.desktop`, rather than a
+   second entry: one icon with "Safe start" in its right-click menu, invoking the same binary with `--safe`.
+
+   ```ini
+   Actions=SafeStart;
+
+   [Desktop Action SafeStart]
+   Name=Safe start
+   Exec=tixl --safe
+   ```
+
+   This is also the answer to capturing a startup that fails before logging exists. A launcher script that
+   wraps the binary to tee its console output was tried and rejected: it nests a shell inside every normal
+   run, puts two near-identical names (`tixl`, `TiXL`) in one folder — which collide outright on a
+   case-insensitive filesystem — and it buys little, because a missing native library already surfaces as a
+   logged `DllNotFoundException`, and a hard crash leaves a `coredumpctl` entry either way. An opt-in entry
+   point costs the normal path nothing.
 3. Result UI: a Safe-Mode banner stays visible until the user closes it; explains what's been checked, what wasn't, and offers the "Open Project…" and "Restore From Backup…" buttons explicitly.
 4. Hook into [Plan_BrokenPackageRecovery](Plan_BrokenPackageRecovery.md) Phase 2 — the backup browser is offered directly from Safe Mode's UI.
 
@@ -169,7 +186,7 @@ Add `.tests-manual/install-verification.md` covering:
 
 - **Auto-repair**: actually downloading replacement files from a CDN. We just guide the user to reinstall. Auto-repair would need code-signed update infrastructure that's a much bigger commitment.
 - **Per-user-project install verification**: this plan is about TiXL's *own* deployed files. User-project files are [Plan_BrokenPackageRecovery](Plan_BrokenPackageRecovery.md)'s domain.
-- **Optional user-supplied components**: the GPL `ffmpeg.exe` for software H.264/HEVC export ([Plan_FfmpegEncode](Plan_FfmpegEncode.md)) is **deliberately not shipped** and lives in AppData, not the install — it must **not** be added to the manifest (it would always report "missing"). The *bundled LGPL decode* DLLs next to `Lib.dll` are shipped and do belong in the manifest.
+- **FFmpeg**: the *bundled LGPL* DLLs next to `Lib.dll` are shipped and belong in the manifest. There is no user-supplied encoder: the GPL `ffmpeg.exe` option was removed ([Plan_FfmpegEncode](archive/Plan_FfmpegEncode.md)).
 - **Cross-platform**: the verifier is Windows-only because TiXL is currently Windows-only. If/when there's a Linux/macOS build, the manifest format generalises trivially; the Win32-fallback recovery dialog does not.
 - **Detecting which file *should* contain `X` when it's been replaced by something else of the same size.** SHA256 verification in Safe Mode covers this; fast verification deliberately doesn't.
 

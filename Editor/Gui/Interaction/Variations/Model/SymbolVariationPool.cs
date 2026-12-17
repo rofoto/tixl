@@ -50,6 +50,20 @@ internal sealed class SymbolVariationPool
     /// </summary>
     public bool IsBlendDrivenByOperator { get; set; }
 
+    public bool HasSnapshots
+    {
+        get
+        {
+            foreach (var variation in _allVariations)
+            {
+                if (variation.IsSnapshot)
+                    return true;
+            }
+
+            return false;
+        }
+    }
+
     // Live cross-fade weight vector (session-only): variationId → weight. Persists across picker
     // opens, resets to the single active variation on activation, drops entries on removal.
     private readonly Dictionary<Guid, float> _blendWeights = new();
@@ -680,6 +694,42 @@ internal sealed class SymbolVariationPool
     /// </summary>
     public Variation CreatePresetForInstanceSymbol(Instance instance)
     {
+        var changes = CollectPresetValues(instance);
+        var newVariation = new Variation
+                               {
+                                   Id = Guid.NewGuid(),
+                                   Title = "untitled",
+                                   ActivationIndex = AllVariations.Count + 1, //TODO: First find the highest activation index
+                                   IsPreset = true,
+                                   PublishedDate = DateTime.Now,
+                                   ParameterSetsForChildIds = new Dictionary<Guid, Dictionary<Guid, InputValue>>
+                                                                  {
+                                                                      [Guid.Empty] = changes
+                                                                  },
+                               };
+
+        var command = new AddPresetOrVariationCommand(instance.Symbol, newVariation);
+        UndoRedoStack.AddAndExecute(command);
+        //SaveVariationsToFile();
+        return newVariation;
+    }
+
+    /// <summary>
+    /// Replaces the stored values of <paramref name="preset"/> with the instance's current non-default
+    /// parameters, as one undoable command.
+    /// </summary>
+    public void UpdatePresetFromInstance(Variation preset, Instance instance)
+    {
+        var newParameterSets = new Dictionary<Guid, Dictionary<Guid, InputValue>>
+                                   {
+                                       [Guid.Empty] = CollectPresetValues(instance)
+                                   };
+        UndoRedoStack.AddAndExecute(new UpdateVariationParametersCommand(this, preset, newParameterSets));
+    }
+
+    /** The instance's non-default, blendable inputs that aren't excluded from presets. */
+    private static Dictionary<Guid, InputValue> CollectPresetValues(Instance instance)
+    {
         var changes = new Dictionary<Guid, InputValue>();
         var symbolUi = instance.Symbol.GetSymbolUi();
 
@@ -706,23 +756,7 @@ internal sealed class SymbolVariationPool
             }
         }
 
-        var newVariation = new Variation
-                               {
-                                   Id = Guid.NewGuid(),
-                                   Title = "untitled",
-                                   ActivationIndex = AllVariations.Count + 1, //TODO: First find the highest activation index
-                                   IsPreset = true,
-                                   PublishedDate = DateTime.Now,
-                                   ParameterSetsForChildIds = new Dictionary<Guid, Dictionary<Guid, InputValue>>
-                                                                  {
-                                                                      [Guid.Empty] = changes
-                                                                  },
-                               };
-
-        var command = new AddPresetOrVariationCommand(instance.Symbol, newVariation);
-        UndoRedoStack.AddAndExecute(command);
-        //SaveVariationsToFile();
-        return newVariation;
+        return changes;
     }
 
     public bool TryCreateVariationForCompositionInstances(List<Instance> instances, [NotNullWhen(true)] out Variation? newVariation)
@@ -972,6 +1006,8 @@ internal sealed class SymbolVariationPool
                 }
             }
 
+            var childUi = instance.GetChildUi();
+
             foreach (var inputSlot in instance.Inputs)
             {
                 if (!ValueUtils.WeightedBlendMethods.TryGetValue(inputSlot.Input.DefaultValue.ValueType, out var blendFunction))
@@ -999,6 +1035,13 @@ internal sealed class SymbolVariationPool
                     var mixed2 = blendFunction(values.ToArray(), weightsArray);
                     var newCommand = new ChangeInputValueCommand(parentSymbol, instance.SymbolChildId, inputSlot.Input, mixed2);
                     commands.Add(newCommand);
+                }
+                else if (!definedForSome
+                         && !inputSlot.Input.IsDefault
+                         && (childUi == null || childUi.IsInputIncludedForVariation(inputSlot.Id)))
+                {
+                    // Applying a snapshot resets the parameters it doesn't store, so a full blend has to as well.
+                    commands.Add(new ResetInputToDefault(parentSymbol, instance.SymbolChildId, inputSlot.Input));
                 }
             }
         }
@@ -1049,7 +1092,7 @@ internal sealed class SymbolVariationPool
         return true;
     }
 
-    private static bool TryCreateApplyPresetCommand(Instance instance, Variation variation, [NotNullWhen(true)] out MacroCommand? newMacroCommand)
+    internal static bool TryCreateApplyPresetCommand(Instance instance, Variation variation, [NotNullWhen(true)] out MacroCommand? newMacroCommand)
     {
         newMacroCommand = null;
         if (instance.Parent == null)
@@ -1203,6 +1246,11 @@ internal sealed class SymbolVariationPool
                     var mixed2 = blendFunction(values.ToArray(), weightsArray);
                     var newCommand = new ChangeInputValueCommand(parentSymbol, instance.SymbolChildId, inputSlot.Input, mixed2);
                     commands.Add(newCommand);
+                }
+                else if (!definedForSome && !inputSlot.Input.IsDefault)
+                {
+                    // Applying a preset resets the parameters it doesn't store, so a full blend has to as well.
+                    commands.Add(new ResetInputToDefault(parentSymbol, instance.SymbolChildId, inputSlot.Input));
                 }
             }
         }

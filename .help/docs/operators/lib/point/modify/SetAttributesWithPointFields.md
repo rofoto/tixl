@@ -2,7 +2,9 @@
 
 *in [Lib.point.modify](README.md)*
 
-Sets various attribute points from the distance of a 2nd (small) set of points.
+Modifies point attributes like position, orientation, color and W depending on their distance to a second, small set of field points.
+
+Only the first 10 field points are used.
 
 ## Input Parameters
 | Name (Relevancy & Type) | Description |
@@ -10,7 +12,7 @@ Sets various attribute points from the distance of a 2nd (small) set of points.
 | **Amount** (Single) | — |
 | **Range** (Single) | — |
 | **OffsetRange** (Single) | — |
-| **BiasAndGain** (Vector2) | — |
+| **GainAndBias** (Vector2) | — |
 | **Variation** (Single) | — |
 | **AffectColor** (Single) | — |
 | **ColorMode** (Int32) | — |

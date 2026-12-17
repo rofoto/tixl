@@ -1,5 +1,5 @@
 Texture2D<float> InputTexture : register(t0);
-RWTexture2D<float> OutputTexture : register(u0);
+RWTexture2D<float4> OutputTexture : register(u0);
 
 cbuffer ParamConstants : register(b0)
 {
@@ -29,12 +29,13 @@ cbuffer ParamConstants : register(b0)
 
     float c = Mode < 0.5
                   ? (-f * n) / (depth * (f - n) - f)
-                  : (c = (2.0 * n) / (f + n - depth * (f - n))); // Legacy Mode for Depth of Field
+                  : (2.0 * n) / (f + n - depth * (f - n)); // Legacy Mode for Depth of Field
 
     if (OutrangeMin != 0 || OutrangeMax != 0)
     {
         c = (c - OutrangeMin) / (OutrangeMax - OutrangeMin);
     }
 
-    OutputTexture[i.xy] = ClampRange > 0.5 ? saturate(c) : c;
+    float d= ClampRange > 0.5 ? saturate(c) : c;
+    OutputTexture[i.xy] = float4(d.xxx,1);
 }

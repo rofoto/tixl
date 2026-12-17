@@ -27,6 +27,13 @@ internal sealed class Texture2dOutputUi : OutputUi<Texture2D>
             if (texture == null || texture.IsDisposed)
                 return;
 
+            if ((texture.Description.OptionFlags & T3.Graphics.Compat.ResourceOptionFlags.TextureCube) != 0)
+            {
+                _cubeMapPreview ??= new CubeMapPreview();
+                _cubeMapPreview.Draw(texture);
+                return;
+            }
+
             try
             {
                 if (texture.Description.ArraySize > 1)
@@ -40,11 +47,12 @@ internal sealed class Texture2dOutputUi : OutputUi<Texture2D>
                 Log.Warning("Failed to access texture description:" + e.Message);
             }
             ImageOutputCanvas.Current.DrawTexture(texture);
-            ProgramWindows.Viewer?.SetTexture(texture);
         }
         else
         {
             Debug.Assert(false);
         }
     }
+
+    private CubeMapPreview _cubeMapPreview;
 }

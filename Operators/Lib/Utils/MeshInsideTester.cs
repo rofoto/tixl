@@ -14,11 +14,11 @@ namespace Lib.Utils;
 /// </summary>
 internal sealed class MeshInsideTester
 {
-    public MeshInsideTester(MeshGeometry geometry)
+    public MeshInsideTester(Geometry geometry)
     {
         var positions = geometry.Positions;
-        var offsets = geometry.FaceCornerOffsets;
-        var corners = geometry.CornerPointIndices;
+        var offsets = geometry.PrimitiveVertexOffsets;
+        var corners = geometry.VertexPoints;
 
         Min = new Vector3(float.MaxValue);
         Max = new Vector3(float.MinValue);
@@ -28,25 +28,46 @@ internal sealed class MeshInsideTester
             Max = Vector3.Max(Max, p);
         }
 
-        // Fan-triangulate once into flat arrays
-        var triangleCount = geometry.GetTriangleCount();
-        _a = new Vector3[triangleCount];
-        _b = new Vector3[triangleCount];
-        _c = new Vector3[triangleCount];
-        var t = 0;
-        for (var faceIndex = 0; faceIndex < geometry.FaceCount; faceIndex++)
+        // Triangulate once into flat arrays. A fan would cover the outside of concave faces and bridges
+        // between a face and its holes, which flips the parity of every ray that grazes such a face.
+        var a = new List<Vector3>();
+        var b = new List<Vector3>();
+        var c = new List<Vector3>();
+        var triangulator = new PolygonTriangulator();
+        for (var faceIndex = 0; faceIndex < geometry.PrimitiveCount; faceIndex++)
         {
+            if (geometry.PrimitiveKind[faceIndex] != PrimitiveKinds.Polygon)
+                continue;
+
             var start = offsets[faceIndex];
             var end = offsets[faceIndex + 1];
-            for (var c = start + 2; c < end; c++)
+            if (end - start < 3)
+                continue;
+
+            if (end - start > 3 && triangulator.TryDelaunay(positions, corners, start, end))
             {
-                _a[t] = positions[corners[start]];
-                _b[t] = positions[corners[c - 1]];
-                _c[t] = positions[corners[c]];
-                t++;
+                foreach (var triangle in triangulator.Triangles)
+                {
+                    a.Add(positions[corners[start + triangle.X]]);
+                    b.Add(positions[corners[start + triangle.Y]]);
+                    c.Add(positions[corners[start + triangle.Z]]);
+                }
+
+                continue;
+            }
+
+            for (var corner = start + 2; corner < end; corner++)
+            {
+                a.Add(positions[corners[start]]);
+                b.Add(positions[corners[corner - 1]]);
+                c.Add(positions[corners[corner]]);
             }
         }
 
+        _a = a.ToArray();
+        _b = b.ToArray();
+        _c = c.ToArray();
+        var triangleCount = _a.Length;
         _resolution = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(triangleCount / 8f)), 1, 256);
         var extent = Max - Min;
         _cellSizeY = MathF.Max(extent.Y, 1e-6f) / _resolution;

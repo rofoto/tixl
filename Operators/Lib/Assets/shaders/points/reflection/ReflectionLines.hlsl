@@ -67,6 +67,9 @@ bool intersect(
     out float3 b,
     out float t)
 {
+    b = 0;
+    t = 0;
+
     // Edge vectors
     float3 e_1 = v1 - v0;
     float3 e_2 = v2 - v0;
@@ -166,7 +169,7 @@ groupshared float2 BestHitBaryUV[RAY_THREAD_COUNT];
                         bary,
                         t))
                 {
-                    float org;
+                    int org;
                     int intt = t * 1000;
                     InterlockedMin(BestHitIntDistances[rayThreadId], intt, org);
                     if (org > intt)

@@ -14,9 +14,53 @@ internal static class KeyActionHandling
 
     private static bool _initialized;
     private static bool _anyKeysPressed;
+    private static bool _arrowKeysClaimedThisFrame;
+    private static bool _cameraKeysClaimedThisFrame;
+
+    /** Holds the previous frame's claims, so the result doesn't depend on the order windows are drawn in. */
+    internal static bool AreArrowKeysClaimed { get; private set; }
+
+    /** Previous frame's claim, like <see cref="AreArrowKeysClaimed"/>. */
+    internal static bool AreCameraKeysClaimed { get; private set; }
+
+    /** Set during the current frame, because the focus shortcut it guards runs after all windows are drawn. */
+    internal static bool IsEscapeKeyClaimed { get; private set; }
+
+    /// <summary>
+    /// Keeps the arrow keys from reaching graph navigation. Windows that read the arrow keys themselves call this
+    /// every frame while they are focused.
+    /// </summary>
+    internal static void ClaimArrowKeys()
+    {
+        _arrowKeysClaimedThisFrame = true;
+    }
+
+    /// <summary>
+    /// Keeps letter keys shared with the WASD camera, such as S for the parameter popover, from reaching the graph.
+    /// The camera calls this every frame while it can be steered by keyboard.
+    /// </summary>
+    internal static void ClaimCameraKeys()
+    {
+        _cameraKeysClaimedThisFrame = true;
+    }
+
+    /// <summary>
+    /// Keeps an Esc press that cancelled something in a window from also returning the focus to the graph.
+    /// </summary>
+    internal static void ClaimEscapeKey()
+    {
+        IsEscapeKeyClaimed = true;
+    }
 
     internal static void InitializeFrame()
     {
+        IsEscapeKeyClaimed = false;
+        AreArrowKeysClaimed = _arrowKeysClaimedThisFrame;
+        _arrowKeysClaimedThisFrame = false;
+        AreCameraKeysClaimed = _cameraKeysClaimedThisFrame;
+        _cameraKeysClaimedThisFrame = false;
+        OperatorKeyboardCapture.BeginFrame(ImGui.GetIO().WantTextInput);
+
         if (!_initialized)
         {
             InitializeActionOptions();
@@ -43,6 +87,7 @@ internal static class KeyActionHandling
             return false;
         
         var io = ImGui.GetIO();
+        var isKeyboardCapturedByOperator = OperatorKeyboardCapture.CapturedBy != Guid.Empty;
 
         // Todo: Refactor this with lookup list
         foreach (var binding in KeyMapSwitching.CurrentKeymap.Bindings)
@@ -51,6 +96,10 @@ internal static class KeyActionHandling
                 continue;
 
             if (!binding.IsContextValid())
+                continue;
+
+            // Ctrl combinations are document commands (undo, save) that must keep working while an operator owns the keyboard.
+            if (isKeyboardCapturedByOperator && !binding.KeyCombination.Ctrl && !binding.IgnoresOperatorKeyboardCapture)
                 continue;
 
             if (binding.IsTriggered(io))
@@ -98,6 +147,9 @@ internal static class KeyActionHandling
         RemainActiveWhenItemActive = 1<<3,  // Most shortcuts should be disabled when some input item is active, which few exceptions like WASD camera short cuts 
         KeyPressOnly = 1 << 4,
         KeyHoldOnly = 1 << 5,
+
+        /** Timeline controls must keep working while drawing with an operator like [Sketch]. */
+        IgnoresOperatorKeyboardCapture = 1 << 6,
     }
 
     /// <summary>
@@ -106,11 +158,12 @@ internal static class KeyActionHandling
     private static void InitializeActionOptions()
     {
         RegisterActionsFlags(UserActions.Save, Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.Exit, Flags.KeyPressOnly);
         RegisterActionsFlags(UserActions.FocusSelection, Flags.NeedsWindowHover);
         RegisterActionsFlags(UserActions.Duplicate, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.DuplicateWithConnections, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.DeleteSelection, Flags.NeedsWindowFocus);
-        RegisterActionsFlags(UserActions.DeleteSelection, Flags.NeedsWindowFocus);
+        RegisterActionsFlags(UserActions.DeleteSelectionAndConnections, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.CopyToClipboard, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.PasteFromClipboard, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.PasteValues, Flags.NeedsWindowFocus);
@@ -118,13 +171,21 @@ internal static class KeyActionHandling
         RegisterActionsFlags(UserActions.Redo, Flags.KeyPressOnly);
 
         // Playback controls
-        RegisterActionsFlags(UserActions.PlaybackForward, Flags.KeyPressOnly);
-        RegisterActionsFlags(UserActions.PlaybackForwardHalfSpeed, Flags.KeyPressOnly);
-        RegisterActionsFlags(UserActions.PlaybackBackwards, Flags.KeyPressOnly);
-        RegisterActionsFlags(UserActions.PlaybackStop, Flags.KeyPressOnly);
-        RegisterActionsFlags(UserActions.PlaybackToggle, Flags.KeyPressOnly);
-        RegisterActionsFlags(UserActions.PlaybackJumpToStartTime, Flags.KeyPressOnly);
-        RegisterActionsFlags(UserActions.PlaybackScrubTime, Flags.KeyHoldOnly);
+        const Flags playback = Flags.IgnoresOperatorKeyboardCapture;
+        RegisterActionsFlags(UserActions.PlaybackForward, playback | Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.PlaybackForwardHalfSpeed, playback | Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.PlaybackBackwards, playback | Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.PlaybackNextFrame, playback);
+        RegisterActionsFlags(UserActions.PlaybackPreviousFrame, playback);
+        RegisterActionsFlags(UserActions.PlaybackStop, playback | Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.PlaybackToggle, playback | Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.PlaybackJumpBack, playback);
+        RegisterActionsFlags(UserActions.PlaybackJumpToNextKeyframe, playback);
+        RegisterActionsFlags(UserActions.PlaybackJumpToPreviousKeyframe, playback);
+        RegisterActionsFlags(UserActions.PlaybackJumpToEndTime, playback);
+        RegisterActionsFlags(UserActions.PlaybackJumpToStartTime, playback | Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.PlaybackScrubTime, playback | Flags.KeyHoldOnly);
+        RegisterActionsFlags(UserActions.ToggleIdleMotion, Flags.KeyPressOnly);
 
         // Timeline actions
         RegisterActionsFlags(UserActions.InsertKeyframe, Flags.NeedsWindowFocus | Flags.KeyPressOnly);
@@ -137,7 +198,13 @@ internal static class KeyActionHandling
         RegisterActionsFlags(UserActions.ToggleDisabled, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.ToggleBypassed, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.Disconnect, Flags.NeedsWindowFocus);
+        RegisterActionsFlags(UserActions.SelectConnectedInputs, Flags.NeedsWindowFocus | Flags.KeyPressOnly);
         RegisterActionsFlags(UserActions.PinToOutputWindow, Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.ShowInGraph, Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.ToggleOutputSetup, Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.ToggleFocusMode, Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.FocusGraphWindow, Flags.KeyPressOnly);
+        RegisterActionsFlags(UserActions.DisplayImageAsBackground, Flags.KeyPressOnly);
         RegisterActionsFlags(UserActions.ClearBackgroundImage, Flags.NeedsWindowFocus);
 
         RegisterActionsFlags(UserActions.AddSection, Flags.NeedsWindowFocus | Flags.KeyPressOnly);
@@ -145,12 +212,13 @@ internal static class KeyActionHandling
         RegisterActionsFlags(UserActions.OpenOperator, Flags.NeedsWindowFocus);
         RegisterActionsFlags(UserActions.CloseOperator, Flags.NeedsWindowFocus);
         //RegisterActionsFlags(UserActions.RenameChild, Flags.NeedsWindowFocus);
+        RegisterActionsFlags(UserActions.EditParameter, Flags.KeyPressOnly);
 
-        // Navigation
-        RegisterActionsFlags(UserActions.SelectToAbove, Flags.NeedsWindowFocus);
-        RegisterActionsFlags(UserActions.SelectToRight, Flags.NeedsWindowFocus);
-        RegisterActionsFlags(UserActions.SelectToBelow, Flags.NeedsWindowFocus);
-        RegisterActionsFlags(UserActions.SelectToLeft, Flags.NeedsWindowFocus);
+        for (var index = 0; index < 10; index++)
+        {
+            RegisterActionsFlags(UserActions.SelectOperatorBookmark0 + index, Flags.NeedsWindowFocus | Flags.KeyPressOnly);
+            RegisterActionsFlags(UserActions.SetOperatorBookmark0 + index, Flags.NeedsWindowFocus | Flags.KeyPressOnly);
+        }
 
         // Camera controls
         RegisterActionsFlags(UserActions.CameraLeft, Flags.NeedsWindowHover | Flags.KeyHoldOnly | Flags.RemainActiveWhenItemActive);
@@ -164,7 +232,7 @@ internal static class KeyActionHandling
         RegisterActionsFlags(UserActions.CameraReset, Flags.NeedsWindowHover);
         RegisterActionsFlags(UserActions.CameraFocusSelection, Flags.NeedsWindowHover);
         RegisterActionsFlags(UserActions.RenderAnimation, Flags.KeyPressOnly);
-        
+
         return;
 
         void RegisterActionsFlags(UserActions action, Flags flags)
@@ -179,6 +247,7 @@ internal static class KeyActionHandling
             _flagsForActions[index] = flags;
         }
     }
+
 
     private const int UserActionsCount = (int)UserActions.__Count;
     private static readonly Flags[] _flagsForActions = new Flags[UserActionsCount];

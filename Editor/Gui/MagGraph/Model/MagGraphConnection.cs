@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using T3.Core.Operator;
 using T3.Core.Operator.Slots;
+using T3.Editor.UiModel;
 
 namespace T3.Editor.Gui.MagGraph.Model;
 
@@ -16,6 +17,15 @@ internal sealed class MagGraphConnection
     public MagGraphItem TargetItem;
     public ISlot SourceOutput;
     public ISlot TargetInput => TargetItem.InputLines[InputLineIndex].Input;
+
+    /// <summary>
+    /// A saved connection whose output type doesn't match the input, e.g. after an operator changed a slot's type.
+    /// The evaluation rejects it, so it carries no data and is drawn as needing attention.
+    /// </summary>
+    public bool IsTypeMismatch => SourceOutput != null
+                                  && TargetItem != null
+                                  && InputLineIndex < TargetItem.InputLines.Length
+                                  && SourceOutput.ValueType != TargetInput.ValueType;
 
     public Type Type
     {
@@ -70,6 +80,8 @@ internal sealed class MagGraphConnection
     /** Symbol connections use Guid.Empty for the composition's own inputs and outputs */
     public Guid TargetParentOrChildId =>
         TargetItem.Variant == MagGraphItem.Variants.Output ? Guid.Empty : TargetItem.Id;
+
+    internal ConnectionRoutes.Key RouteKey => new(SourceParentOrChildId, SourceOutput.Id, TargetParentOrChildId, TargetInput.Id);
 
     public Symbol.Connection AsSymbolConnection()
     {

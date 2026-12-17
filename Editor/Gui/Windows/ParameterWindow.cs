@@ -1,6 +1,7 @@
 #nullable enable
 using ImGuiNET;
 using System.Diagnostics.CodeAnalysis;
+using T3.Editor.Gui.Windows.OutputSetup;
 using T3.Editor.Gui.Help;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Operator;
@@ -9,13 +10,14 @@ using T3.Core.SystemUi;
 using T3.Editor.App;
 using T3.Editor.Gui.Graph.Dialogs;
 using T3.Editor.Gui.Input;
+using T3.Editor.Gui.Interaction;
+using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.Interaction.Variations;
 using T3.Editor.Gui.Interaction.Variations.Model;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Skills.Training;
 using T3.Editor.Gui.Windows.Layouts;
 using T3.Editor.Gui.Windows.Output;
-using T3.Editor.Gui.Windows.RenderExport;
 using T3.Editor.UiModel;
 using T3.Editor.UiModel.Commands;
 using T3.Editor.UiModel.Commands.Graph;
@@ -31,8 +33,74 @@ namespace T3.Editor.Gui.Windows;
 [HelpUiID("ParameterWindow")]
 internal sealed class ParameterWindow : Window
 {
+    /// <summary>
+    /// The gear menu on each row of the preset dropdown. It acts on that row's preset, so it works
+    /// even when the dropdown no longer shows a preset as selected.
+    /// </summary>
+    private sealed class PresetRowMenu : IVariationRowMenu
+    {
+        public PresetRowMenu(ParameterWindow owner)
+        {
+            _owner = owner;
+        }
+
+        /** Set right before each picker draw, so the menu never outlives the instance it acts on. */
+        public void SetContext(SymbolVariationPool pool, Instance op)
+        {
+            _pool = pool;
+            _op = op;
+        }
+
+        public bool DrawMenuItems(Variation preset)
+        {
+            if (_pool == null || _op == null)
+                return false;
+
+            CustomComponents.DrawMenuGroupLabel("Preset");
+
+            var canWrite = !SymbolVariationPool.DoesInstanceMatchPresetExactly(_op, preset);
+            if (CustomComponents.DrawMenuItem(_writeActionId, Icon.Apply, "Write Current Values", isEnabled: canWrite, reserveCheckmarkColumn: false))
+            {
+                _pool.UpdatePresetFromInstance(preset, _op);
+                VariationThumbnailRenderer.RequestRender(_pool, _op, preset.Id, toFile: true);
+            }
+
+            CustomComponents.TooltipForLastItem(canWrite
+                                                    ? "Store the current parameter values in this preset"
+                                                    : "The current values already match this preset");
+
+            if (CustomComponents.DrawMenuItem(_renameActionId, Icon.None, "Rename", reserveCheckmarkColumn: false))
+            {
+                _owner.StartRenamingPreset(preset);
+                return true;
+            }
+
+            if (CustomComponents.DrawMenuItem(_updateThumbnailActionId, Icon.Refresh, "Update Thumbnail", reserveCheckmarkColumn: false))
+                VariationThumbnailRenderer.RequestRender(_pool, _op, preset.Id, toFile: true);
+
+            CustomComponents.TooltipForLastItem("Render the thumbnail from the current output");
+
+            CustomComponents.SeparatorLine();
+
+            if (CustomComponents.DrawMenuItem(_removeActionId, Icon.Trash, "Remove", reserveCheckmarkColumn: false))
+                _pool.DeleteVariation(preset);
+
+            return false;
+        }
+
+        private static readonly int _writeActionId = "presetWrite".GetHashCode();
+        private static readonly int _renameActionId = "presetRename".GetHashCode();
+        private static readonly int _updateThumbnailActionId = "presetUpdateThumbnail".GetHashCode();
+        private static readonly int _removeActionId = "presetRemove".GetHashCode();
+
+        private readonly ParameterWindow _owner;
+        private SymbolVariationPool? _pool;
+        private Instance? _op;
+    }
+
     public ParameterWindow()
     {
+        _presetRowMenu = new PresetRowMenu(this);
         _instanceCounter++;
         Config.Title = LayoutHandling.ParametersPrefix + _instanceCounter;
         Config.Visible = true;
@@ -71,7 +139,16 @@ internal sealed class ParameterWindow : Window
         }
         
 
-        if (!NodeSelection.TryGetSelectedInstanceOrInput(out var instance, out var inputUi, out _selectionChanged))
+        var hasGraphSelection = NodeSelection.TryGetSelectedInstanceOrInput(out var instance, out var inputUi, out _selectionChanged);
+
+        // A picked output-setup entity owns this window until the graph picks again (GlobalSelectionHandling).
+        if (SetupParameterView.TryDraw())
+        {
+            _lastSelectedInstanceId = Guid.Empty;
+            return;
+        }
+
+        if (!hasGraphSelection)
         {
             var nodeSelection = ProjectView.Focused?.NodeSelection;
             var sectionSettingsShown = nodeSelection != null && DrawSettingsForSelectedSections(nodeSelection);
@@ -94,7 +171,10 @@ internal sealed class ParameterWindow : Window
             _lastSelectedInstanceId = Guid.Empty;
             return;
         }
-        
+
+        if (instance == null) // nullable-flow guard: hasGraphSelection == true implies non-null
+            return;
+
         if (inputUi != null)
         {
             _viewMode = ViewModes.Settings;
@@ -121,17 +201,32 @@ internal sealed class ParameterWindow : Window
             return;
         }
 
-        // Clicking the graph background selects the composition itself. If it has no inputs
-        // to show, the snapshot control view is more useful than an empty parameter list.
+        // Clicking the graph background selects the composition itself. Once snapshots are
+        // defined, the intent is to see and edit them rather than the composition's inputs,
+        // so the snapshot control view takes over (a header icon toggles back). It also
+        // replaces the otherwise empty parameter list of a composition without inputs.
         // Handled before the ui-definition lookup, which requires a parent and would bail
         // out for compositions at the home level.
-        if (_viewMode == ViewModes.Parameters
-            && IsFocusedComposition(instance)
-            && instance.Inputs.Count == 0
-            && VariationHandling.ActivePoolForSnapshots != null
+        var canToggleSnapshots = false;
+        var showsSnapshots = false;
+        if (IsFocusedComposition(instance)
+            && VariationHandling.ActivePoolForSnapshots is { } snapshotPool
             && !SkillTraining.IsInPlayMode)
         {
-            if (DrawSymbolHeader(instance, instance.GetSymbolUi()))
+            if (instance.Symbol.Id != _snapshotToggleSymbolId)
+            {
+                _snapshotToggleSymbolId = instance.Symbol.Id;
+                _showCompositionInputs = false;
+            }
+
+            canToggleSnapshots = instance.Inputs.Count > 0 && snapshotPool.HasSnapshots;
+            showsSnapshots = _viewMode == ViewModes.Parameters
+                             && (instance.Inputs.Count == 0 || (canToggleSnapshots && !_showCompositionInputs));
+        }
+
+        if (showsSnapshots)
+        {
+            if (DrawSymbolHeader(instance, instance.GetSymbolUi(), canToggleSnapshots, showsSnapshots))
                 instance.GetSymbolUi().FlagAsModified();
 
             _snapshotControlView.Draw();
@@ -142,7 +237,7 @@ internal sealed class ParameterWindow : Window
             return;
 
         var modified = false;
-        modified |= DrawSymbolHeader(instance, symbolUi);
+        modified |= DrawSymbolHeader(instance, symbolUi, canToggleSnapshots, showsSnapshots);
 
         if (instance.Parent == null)
         {
@@ -165,7 +260,7 @@ internal sealed class ParameterWindow : Window
             symbolUi.FlagAsModified();
     }
 
-    private bool DrawSymbolHeader(Instance op, SymbolUi symbolUi)
+    private bool DrawSymbolHeader(Instance op, SymbolUi symbolUi, bool withSnapshotToggle = false, bool showsSnapshots = false)
     {
         var modified = false;
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
@@ -195,40 +290,46 @@ internal sealed class ParameterWindow : Window
             var namespaceForEdit = op.Symbol.Namespace ?? "";
 
             var iconSize = ImGui.GetFrameHeight();
-            // 3 icons; the settings and help buttons each nudge themselves +2px right
-            var iconBlockWidth = 3 * iconSize + 2 * (ImGui.GetStyle().ItemSpacing.X + 2);
+            // Tags, settings, help and the optional snapshot toggle; all but the first nudge themselves +2px right
+            var iconCount = withSnapshotToggle ? 4 : 3;
+            var iconBlockWidth = iconCount * iconSize + (iconCount - 1) * (ImGui.GetStyle().ItemSpacing.X + 2);
+            var nameSpaceFieldWidth = ImGui.GetContentRegionAvail().X - iconBlockWidth - ImGui.GetStyle().ItemSpacing.X;
 
-            ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - iconBlockWidth - ImGui.GetStyle().ItemSpacing.X);
-
-            var symbol = op.Symbol;
-            var package = symbol.SymbolPackage;
-            if (!package.IsReadOnly)
+            if (nameSpaceFieldWidth > 0)
             {
-                var namespaceModified = InputWithTypeAheadSearch.Draw("##namespace", 
-                                                                      EditorSymbolPackage.AllSymbols
-                                                                                                .Select(i => i.Namespace)
-                                                                                                .Distinct()
-                                                                                                .OrderBy(i => i),
-                                                                      false,
-                                                                      ref namespaceForEdit, 
-                                                                      out _, 
-                                                                      out _);
-                if (namespaceModified && !string.IsNullOrEmpty(namespaceForEdit) && ImGui.IsKeyPressed(Key.Return.ToImGuiKey()))
+                ImGui.SetNextItemWidth(nameSpaceFieldWidth);
+
+                var symbol = op.Symbol;
+                var package = symbol.SymbolPackage;
+                if (!package.IsReadOnly)
                 {
-                    if (!EditableSymbolProject.ChangeSymbolNamespace(symbol, namespaceForEdit, out var reason))
+                    var namespaceModified = InputWithTypeAheadSearch.Draw("##namespace", 
+                                                                          EditorSymbolPackage.AllSymbols
+                                                                                             .Select(i => i.Namespace)
+                                                                                             .Distinct()
+                                                                                             .OrderBy(i => i),
+                                                                          false,
+                                                                          ref namespaceForEdit, 
+                                                                          out _, 
+                                                                          out _);
+                    if (namespaceModified && !string.IsNullOrEmpty(namespaceForEdit) && ImGui.IsKeyPressed(Key.Return.ToImGuiKey()))
                     {
-                        BlockingWindow.Instance.ShowMessageBox(reason, "Could not rename namespace");
-                    }
-                    else
-                    {
-                        modified = true;
+                        if (!EditableSymbolProject.ChangeSymbolNamespace(symbol, namespaceForEdit, out var reason))
+                        {
+                            BlockingWindow.Instance.ShowMessageBox(reason, "Could not rename namespace");
+                        }
+                        else
+                        {
+                            modified = true;
+                        }
                     }
                 }
+                else
+                {
+                    ImGui.Text(op.Symbol.Namespace);
+                }
             }
-            else
-            {
-                ImGui.Text(op.Symbol.Namespace);
-            }
+            
 
             // Tags...
             {
@@ -237,6 +338,25 @@ internal sealed class ParameterWindow : Window
                 // which ignores the item width set above.
                 ImGui.SetCursorPosX(ImGui.GetWindowWidth() - ImGui.GetStyle().WindowPadding.X - iconBlockWidth);
                 modified |= DrawSymbolTagsButton(symbolUi);
+            }
+
+            if (withSnapshotToggle)
+            {
+                ImGui.SameLine();
+                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 2);
+                ImGui.PushStyleColor(ImGuiCol.Button, Color.Transparent.Rgba);
+                if (CustomComponents.IconButton(Icon.Presets,
+                                                new Vector2(iconSize, iconSize),
+                                                showsSnapshots
+                                                    ? CustomComponents.ButtonStates.Activated
+                                                    : CustomComponents.ButtonStates.Default))
+                {
+                    _showCompositionInputs = showsSnapshots;
+                    _viewMode = ViewModes.Parameters;
+                }
+
+                ImGui.PopStyleColor();
+                CustomComponents.TooltipForLastItem("Click to toggle between snapshots and the composition's input parameters.");
             }
 
             // Settings Modes
@@ -261,9 +381,18 @@ internal sealed class ParameterWindow : Window
 
     public static bool DrawSymbolTagsButton(SymbolUi symbolUi)
     {
+        var tags = symbolUi.Tags;
+        if (!DrawSymbolTagsButton(ref tags, "##Tags" + symbolUi.Symbol.Id))
+            return false;
+
+        symbolUi.Tags = tags;
+        return true;
+    }
+
+    /// <summary>Bookmark button that opens a popup for toggling tags, for symbols that don't exist yet.</summary>
+    public static bool DrawSymbolTagsButton(ref SymbolUi.SymbolTags symbolUiTags, string tagsPopupId)
+    {
         var modified = false;
-        var tagsPopupId = "##Tags" + symbolUi.Symbol.Id;
-        var symbolUiTags = symbolUi.Tags;
         var state = GetButtonStatesForSymbolTags(symbolUiTags);
 
         if (CustomComponents.IconButton(Icon.Bookmark, Vector2.Zero, state))
@@ -317,11 +446,11 @@ internal sealed class ParameterWindow : Window
             {
                 if (tagValue == SymbolUi.SymbolTags.None)
                     continue;
-                
+
                 if (DrawSymbolTag(symbolUiTags, tagValue))
                 {
                     modified = true;
-                    symbolUi.Tags ^= tagValue;
+                    symbolUiTags = SymbolUi.ToggleTag(symbolUiTags, tagValue);
                 }
             }
             
@@ -339,7 +468,8 @@ internal sealed class ParameterWindow : Window
         if ((symbolUiTags & (SymbolUi.SymbolTags.Essential | SymbolUi.SymbolTags.Example | SymbolUi.SymbolTags.Project)) != 0)
             state = CustomComponents.ButtonStates.Activated;
 
-        if ((symbolUiTags & (SymbolUi.SymbolTags.Obsolete | SymbolUi.SymbolTags.NeedsFix | SymbolUi.SymbolTags.HasUpdate)) != 0)
+        if ((symbolUiTags & (SymbolUi.SymbolTags.Obsolete | SymbolUi.SymbolTags.NeedsFix | SymbolUi.SymbolTags.HasUpdate
+                             | SymbolUi.SymbolTags.Planned | SymbolUi.SymbolTags.Draft)) != 0)
             state = CustomComponents.ButtonStates.NeedsAttention;
         return state;
     }
@@ -389,6 +519,10 @@ internal sealed class ParameterWindow : Window
                        { SymbolUi.SymbolTags.Obsolete, UiColors.StatusAttention },
                        { SymbolUi.SymbolTags.NeedsFix, UiColors.StatusAttention },
                        { SymbolUi.SymbolTags.HasUpdate, UiColors.StatusAttention },
+                       { SymbolUi.SymbolTags.Planned, UiColors.StatusAttention },
+                       { SymbolUi.SymbolTags.Draft, UiColors.StatusAttention },
+                       { SymbolUi.SymbolTags.Done, UiColors.StatusActivated },
+                       { SymbolUi.SymbolTags.Tested, UiColors.StatusActivated },
                    };
     }
 
@@ -420,6 +554,10 @@ internal sealed class ParameterWindow : Window
         DrawParameters(instance, selectedChildSymbolUi, symbolChildUi, compositionSymbolUi, false, this);
         FormInputs.AddVerticalSpace(15);
 
+        // A SendToOutput's setup side (resolution, routing) belongs with its parameters —
+        // the one deliberate case of op params and setup properties sharing the window.
+        SetupParameterView.DrawSendExtras(instance);
+
         
         // With the Help window open the summary would only duplicate the doc shown there.
         if (!HelpWindow.IsOpen && OperatorHelp.DrawHelpSummary(symbolUi))
@@ -446,6 +584,7 @@ internal sealed class ParameterWindow : Window
         FormInputs.AddVerticalSpace(3);
         ImGui.Indent(5);
 
+        var rowStart = ImGui.GetCursorScreenPos();
         var scale = T3Ui.UiScaleFactor;
         var frameHeight = ImGui.GetFrameHeight();
         var spacing = ImGui.GetStyle().ItemSpacing.X;
@@ -461,21 +600,30 @@ internal sealed class ParameterWindow : Window
                           && presetInstance.SymbolChildId == op.SymbolChildId
                           && presetInstance.Symbol.Id == op.Symbol.Id;
 
-        // Reserve exact widths so the icon group ends flush right, aligned with the
-        // symbol header above (whose child has 5px window padding).
+        // Anchor the row's right-hand end to the content edge: ImGui truncates item widths, so
+        // laying the icons and preset controls out from the left lets them drift while the
+        // window is resized. End flush right like the symbol header above (5px child padding).
         var availWidth = ImGui.GetContentRegionAvail().X - 5 * scale;
+        var iconsLeft = MathF.Floor(rowStart.X + availWidth - iconGroupWidth);
         float nameWidth;
         var dropdownWidth = 0f;
+        var dropdownLeft = 0f;
+        var newPresetLeft = 0f;
         if (showPresets)
         {
             // name | dropdown | new-preset | gap | icons
-            var flexibleWidth = availWidth - (frameHeight + iconGroupWidth + 3 * spacing + groupGap);
+            newPresetLeft = MathF.Floor(iconsLeft - (spacing + groupGap) - frameHeight);
+            var dropdownRight = newPresetLeft - spacing;
+            var flexibleWidth = dropdownRight - spacing - rowStart.X;
             nameWidth = MathF.Max(60 * scale, flexibleWidth * 0.5f);
             dropdownWidth = MathF.Max(60 * scale, flexibleWidth - nameWidth);
+            dropdownLeft = MathF.Floor(dropdownRight - dropdownWidth);
+            dropdownWidth = dropdownRight - dropdownLeft;
+            nameWidth = MathF.Max(60 * scale, dropdownLeft - spacing - rowStart.X);
         }
         else
         {
-            nameWidth = MathF.Max(60 * scale, availWidth - (iconGroupWidth + spacing + groupGap));
+            nameWidth = MathF.Max(60 * scale, iconsLeft - (spacing + groupGap) - rowStart.X);
         }
 
         // SymbolChild Name
@@ -559,6 +707,7 @@ internal sealed class ParameterWindow : Window
             }
 
             ImGui.SameLine();
+            ImGui.SetCursorScreenPos(new Vector2(dropdownLeft, ImGui.GetCursorScreenPos().Y));
 
             var renamingPreset = TryGetPresetById(_renamingPresetId);
             if (renamingPreset != null)
@@ -582,17 +731,17 @@ internal sealed class ParameterWindow : Window
             {
                 _renamingPresetId = Guid.Empty; // The named preset may vanish mid-edit (e.g. undo)
                 var selectedPreset = matchingPreset ?? activePreset;
+                _presetRowMenu.SetContext(presetPool, op);
                 var chosen = _presetPicker.Draw(_presets, presetPool, op, selectedPreset, label, dropdownWidth,
                                                 out var renameRequested,
-                                                labelColor: labelColor);
+                                                labelColor: labelColor, rowMenu: _presetRowMenu);
                 if (chosen != null)
                 {
                     presetPool.Apply(op, chosen);
                 }
                 else if (renameRequested && selectedPreset != null)
                 {
-                    _renamingPresetId = selectedPreset.Id;
-                    _focusPresetRename = true;
+                    StartRenamingPreset(selectedPreset);
                 }
             }
 
@@ -611,6 +760,7 @@ internal sealed class ParameterWindow : Window
             var suggestSaving = hasNonDefaults && matchingPreset == null;
 
             ImGui.SameLine();
+            ImGui.SetCursorScreenPos(new Vector2(newPresetLeft, ImGui.GetCursorScreenPos().Y));
             if (CustomComponents.IconButton(Icon.Presets, Vector2.Zero,
                                             suggestSaving
                                                 ? CustomComponents.ButtonStates.Emphasized
@@ -620,8 +770,7 @@ internal sealed class ParameterWindow : Window
                 if (newPreset != null)
                 {
                     VariationThumbnailRenderer.RequestRender(presetPool, op, newPreset.Id, toFile: true);
-                    _renamingPresetId = newPreset.Id;
-                    _focusPresetRename = true;
+                    StartRenamingPreset(newPreset);
                 }
             }
 
@@ -631,7 +780,9 @@ internal sealed class ParameterWindow : Window
         }
 
         // Bypass / disable / pin-to-output icons
-        ImGui.SameLine(0, spacing + groupGap);
+        ImGui.SameLine();
+        var iconRowStart = ImGui.GetCursorScreenPos();
+        ImGui.SetCursorScreenPos(new Vector2(MathF.Max(iconsLeft, iconRowStart.X + groupGap), iconRowStart.Y));
         {
             var bypassable = symbolChildUi.SymbolChild.IsBypassable();
             var isBypassed = symbolChildUi.SymbolChild.IsBypassed;
@@ -667,45 +818,113 @@ internal sealed class ParameterWindow : Window
             // skipping it would leave the preceding SameLine dangling and pull the parameter
             // area up onto this line.
             ImGui.SameLine();
-            var projectView = ProjectView.Focused;
-            var canPin = projectView != null && RenderProcess.OutputWindow != null && projectView.CompositionInstance != null;
-            if (!canPin)
-            {
-                CustomComponents.IconButton(Icon.PlayOutput, Vector2.Zero, CustomComponents.ButtonStates.Disabled);
-                CustomComponents.TooltipForLastItem("Pin to output — needs an output window");
-            }
-            else
-            {
-                var isPinned = RenderProcess.OutputWindow!.Pinning.TryGetPinnedEvaluationInstance(projectView!.Structure,
-                                   out var pinnedInstance)
-                               && pinnedInstance == op;
-
-                if (CustomComponents.ToggleIconButton(ref isPinned, Icon.PlayOutput, Vector2.Zero))
-                {
-                    if (LayoutHandling.FocusMode)
-                    {
-                        var selectedImage = projectView.NodeSelection.GetFirstSelectedInstance();
-                        if (selectedImage != null)
-                        {
-                            projectView.SetBackgroundOutput(selectedImage);
-                        }
-                    }
-                    else
-                    {
-                        NodeActions.PinSelectedToOutputWindow(projectView,
-                            projectView.NodeSelection,
-                            projectView.CompositionInstance!,
-                            true);
-                    }
-                }
-
-                CustomComponents.TooltipForLastItem(isPinned
-                                                        ? "Shown as graph background — click to clear"
-                                                        : "Show output as graph background");
-            }
+            DrawPinToOutputButton(op);
         }
 
         ImGui.Unindent(5);
+    }
+
+    /// <summary>
+    /// Pins the operator to the output. With several output windows open, a menu asks which one, so the target
+    /// isn't left to window order.
+    /// </summary>
+    private static void DrawPinToOutputButton(Instance op)
+    {
+        var projectView = ProjectView.Focused;
+        var compositionInstance = projectView?.CompositionInstance;
+        CollectVisibleOutputWindows();
+        if (projectView == null || compositionInstance == null || _visibleOutputWindows.Count == 0)
+        {
+            CustomComponents.IconButton(Icon.PlayOutput, Vector2.Zero, CustomComponents.ButtonStates.Disabled);
+            CustomComponents.TooltipForLastItem("Pin to output — needs an output window");
+            return;
+        }
+
+        if (LayoutHandling.FocusMode)
+        {
+            var isBackground = projectView.GraphImageBackground.OutputInstance == op;
+            if (CustomComponents.ToggleIconButton(ref isBackground, Icon.PlayOutput, Vector2.Zero))
+            {
+                var selectedImage = projectView.NodeSelection.GetFirstSelectedInstance();
+                if (selectedImage != null)
+                    projectView.SetBackgroundOutput(selectedImage);
+            }
+
+            CustomComponents.TooltipForLastItem("Show output as graph background");
+            return;
+        }
+
+        var isPinned = false;
+        foreach (var window in _visibleOutputWindows)
+        {
+            isPinned |= window.Pinning.IsPinnedTo(op);
+        }
+
+        var hasSeveralWindows = _visibleOutputWindows.Count > 1;
+        if (CustomComponents.ToggleIconButton(ref isPinned, Icon.PlayOutput, Vector2.Zero) && !hasSeveralWindows)
+        {
+            NodeActions.PinSelectedToOutputWindow(projectView, projectView.NodeSelection, compositionInstance, true, _visibleOutputWindows[0]);
+        }
+
+        if (!hasSeveralWindows)
+        {
+            CustomComponents.TooltipForLastItem(isPinned ? "Pinned to output — click to unpin" : "Pin to output",
+                                                UserActions.PinToOutputWindow.ListShortcuts());
+            return;
+        }
+
+        CustomComponents.TooltipForLastItem("Pin to output...");
+        _pinMenuInstance = op;
+        _pinMenuProjectView = projectView;
+        CustomComponents.ContextMenuForItem(DrawPinToOutputMenu, "Pin to Output", "##pinToOutput", ImGuiPopupFlags.MouseButtonLeft);
+    }
+
+    private static void DrawPinToOutputMenu()
+    {
+        var op = _pinMenuInstance;
+        var projectView = _pinMenuProjectView;
+        var compositionInstance = projectView?.CompositionInstance;
+        if (op == null || projectView == null || compositionInstance == null)
+            return;
+
+        for (var index = 0; index < _visibleOutputWindows.Count; index++)
+        {
+            var window = _visibleOutputWindows[index];
+            var number = window.GetOutputNumber();
+            if (!_outputWindowLabels.TryGetValue(number, out var label))
+            {
+                label = "Output View " + (number + 1);
+                _outputWindowLabels[number] = label;
+            }
+
+            // Sorted by number, so the first one is the primary window that P pins to.
+            var shortcut = index == 0 ? UserActions.PinToOutputWindow.ListShortcuts() : null;
+            if (CustomComponents.DrawMenuItem(_pinToOutputItemBaseId + number, label, shortcut, isChecked: window.Pinning.IsPinnedTo(op)))
+            {
+                NodeActions.PinSelectedToOutputWindow(projectView, projectView.NodeSelection, compositionInstance, true, window);
+            }
+
+            if (ImGui.IsItemHovered())
+                window.DrawHighlightOutline();
+        }
+    }
+
+    private static void CollectVisibleOutputWindows()
+    {
+        _visibleOutputWindows.Clear();
+        foreach (var window in OutputWindow.OutputWindowInstances)
+        {
+            if (window.Config.Visible && window is OutputWindow outputWindow)
+                _visibleOutputWindows.Add(outputWindow);
+        }
+
+        _visibleOutputWindows.Sort(_compareOutputNumbers);
+    }
+
+    private void StartRenamingPreset(Variation preset)
+    {
+        _renamingPresetId = preset.Id;
+        _focusPresetRename = true;
     }
 
     private void CollectPresets(SymbolVariationPool pool)
@@ -994,12 +1213,22 @@ internal sealed class ParameterWindow : Window
     }
 
     private static readonly List<Window> _parameterWindowInstances = new();
+    private static readonly List<OutputWindow> _visibleOutputWindows = [];
+    private static readonly Comparison<OutputWindow> _compareOutputNumbers = (a, b) => a.GetOutputNumber().CompareTo(b.GetOutputNumber());
+    private static readonly Dictionary<int, string> _outputWindowLabels = new();
+    private static readonly int _pinToOutputItemBaseId = nameof(_pinToOutputItemBaseId).GetHashCode();
+    private static Instance? _pinMenuInstance;
+    private static ProjectView? _pinMenuProjectView;
     private ChangeSymbolChildNameCommand? _symbolChildNameCommand;
     private static ChangeInputValueCommand? _inputValueCommandInFlight;
     private static IInputSlot? _inputSlotForActiveCommand;
     private static int _instanceCounter;
     private Guid _lastSelectedInstanceId;
     private bool _selectionChanged;
+
+    /** User chose the selected composition's inputs over its snapshots; reset when the composition changes. */
+    private bool _showCompositionInputs;
+    private Guid _snapshotToggleSymbolId;
 
     private readonly ParameterSettings _parameterSettings = new();
     private readonly SnapshotControlView _snapshotControlView = new();
@@ -1010,5 +1239,6 @@ internal sealed class ParameterWindow : Window
     private Guid _matchedPresetId;
     private Guid _renamingPresetId;
     private bool _focusPresetRename;
+    private readonly PresetRowMenu _presetRowMenu;
     public static readonly RenameInputDialog RenameInputDialog = new();
 }

@@ -1,6 +1,6 @@
 # Manual Test Sets
 
-Human-run verification walkthroughs for TiXL features. Each file defines a **test set** — an ordered list of **steps** exercising one feature or flow. Tests are written in plain markdown so contributors can follow them without tooling; the frontmatter is structured so a future in-editor runner can parse and drive them (see [`Plan_ManualTestRunner.md`](../.agentic/Plans/Plan_ManualTestRunner.md)).
+Human-run verification walkthroughs for TiXL features. Each file defines a **test set** — an ordered list of **steps** exercising one feature or flow. Tests are written in plain markdown so contributors can follow them without tooling; the frontmatter is structured so a future in-editor runner can parse and drive them (see [`Plan_ManualTestRunner.md`](../.agentic/Plans/archive/Plan_ManualTestRunner.md)).
 
 ## Layout
 
@@ -24,7 +24,7 @@ scope: graph-window               # broad feature area (free-form tag)
 tags: [smoke, essential]          # optional — used by the runner to filter sets
 added: 2026-05-31                 # ISO date the set was first added — drives "Recently added" sort
 added-in-version: 4.2             # TiXL major.minor the set first shipped in
-prerequisites:                    # optional — free-text setup requirements
+prerequisites:                    # optional — free-text setup requirements; one line per item, never wrapped
   - An empty project is open.
 related-help:                     # optional — relative links into .help/
   - ../.help/using/graph-window.md

@@ -6,6 +6,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using T3.Core.Logging;
 using T3.Core.Model;
 using T3.Core.Operator.Slots;
@@ -50,17 +51,8 @@ public sealed partial class Symbol : IDisposable, IResource
 
     #endregion Saved Properties
 
-    /// <summary>
-    /// Number of child operators that could not be resolved when this symbol was loaded (their
-    /// package or symbol was missing). Set during deserialization; reset by a fresh load. When
-    /// &gt; 0 the editor refuses to overwrite this symbol's files, so the intact on-disk copy —
-    /// which still holds those children and their connections — is never truncated.
-    /// </summary>
-    public int UnresolvedChildCount { get; internal set; }
-    public bool HasUnresolvedChildren => UnresolvedChildCount > 0;
-
-    public string Name => InstanceType?.Name;
-    public string Namespace => InstanceType.Namespace ?? SymbolPackage.AssemblyInformation.Name;
+    public string Name => InstanceType?.Name ?? _lastKnownName;
+    public string Namespace => InstanceType?.Namespace ?? _lastKnownNamespace ?? SymbolPackage.AssemblyInformation.Name;
     public Animator Animator { get; private set; } = new();
 
     /// <summary>
@@ -107,6 +99,9 @@ public sealed partial class Symbol : IDisposable, IResource
 
         if (value == null)
             return;
+
+        _lastKnownName = value.Name;
+        _lastKnownNamespace = value.Namespace;
         
         if(!value.IsAssignableTo(typeof(Instance)))
         {
@@ -130,6 +125,8 @@ public sealed partial class Symbol : IDisposable, IResource
                 _children.Remove(child.Id, out _);
                 child.Dispose();
             }
+
+            BumpChildrenVersion();
 
             foreach (var child in _childrenCreatedFromMe.Values)
             {
@@ -326,13 +323,11 @@ public sealed partial class Symbol : IDisposable, IResource
         if (!_children.Remove(childId, out var symbolChild))
             return false;
 
-        lock (_creationLock)
-        {
-            foreach (var me in _childrenCreatedFromMe.Values)
-            {
-                me.RemoveChildInstancesOf(symbolChild);
-            }
-        }
+        BumpChildrenVersion();
+
+        // The child's own instance list, not a lookup through the parents: those resolve by id via Children,
+        // which no longer holds it, so a deleted op would never be disposed.
+        symbolChild.DisposeAllInstances();
 
         SymbolPackage.RemoveDependencyOn(symbolChild.Symbol);
 
@@ -404,9 +399,22 @@ public sealed partial class Symbol : IDisposable, IResource
     /// </summary>
     public int VersionCounter { get; set; }
 
+    /// <summary>
+    /// Bumped after every addition, removal or re-keying of <see cref="Children"/>, so instance-side caches of the
+    /// child set know when to rebuild.
+    /// </summary>
+    internal int ChildrenVersion => Volatile.Read(ref _childrenVersion);
+
+    private void BumpChildrenVersion() => Interlocked.Increment(ref _childrenVersion);
+
     internal bool NeedsTypeUpdate { get; private set; } = true;
+    private int _childrenVersion;
     private readonly ConcurrentDictionary<Guid, Child> _children = new();
     private readonly Dictionary<Guid, Child> _childrenCreatedFromMe = new();
+
+    /** Keeps names valid while the assembly is unloaded, because other packages still save children of this symbol then. */
+    private string _lastKnownName;
+    private string _lastKnownNamespace;
     
     private void ReplaceConnection(Connection con)
     {

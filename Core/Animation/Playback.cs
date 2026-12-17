@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using T3.Core.Settings;
+using T3.Core.Stats;
 
 namespace T3.Core.Animation;
 
@@ -63,14 +64,17 @@ public class Playback
         get => _isRenderingToFile;
         set {
             _isRenderingToFile = value;
+
+            // Update() measures from the clock it is about to switch to, so the next frame duration starts at 0
+            // instead of the gap between file time and the app's runtime.
             if (value)
             {
                 PlaybackSpeed = 0;
-                _lastFrameStart = RunTimeInSecs;
+                _lastFrameStart = TimeInSecs;
             }
             else
             {
-                _lastFrameStart = TimeInSecs;
+                _lastFrameStart = RunTimeInSecs;
             }
         }
     }
@@ -78,20 +82,52 @@ public class Playback
     public double PlaybackSpeed { get; set; }
         
     /// <summary>
-    /// This is set when rendering updates not at 60fps. This can happen for...
-    /// 
-    /// - high framerate displays -> e.g. 2 for 120hz displays
-    /// - when rendering low fps image sequences -> e.g. 25/60 for 25fps
-    ///    
+    /// The frame rate relative to 60 fps, e.g. 2 on a 120 Hz display or 25/60 when exporting at 25 fps.
+    /// Live it follows <see cref="LastFrameDuration"/>, so simulations step like damping does; while rendering to file
+    /// it is the value set here by the exporter.
+    ///
     /// If possible simulation operators like [ParticleSystem] or [FeedbackEffect] should apply this factor to their overall speed factor.
     /// </summary>
-    public double FrameSpeedFactor { get; set; } = 1;
+    public double FrameSpeedFactor
+    {
+        get => IsRenderingToFile
+                   ? _frameSpeedFactorForFileRendering
+                   : LastFrameDuration > 0 ? ReferenceFrameDurationSec / LastFrameDuration : 1;
+        set => _frameSpeedFactorForFileRendering = value;
+    }
     public bool IsLooping = false;
     public static bool OpNotReady;
         
     public static double RunTimeInSecs => RunTimeWatch.Elapsed.TotalSeconds;
     public static int FrameCount;
-    public static double LastFrameDuration { get; protected set; }
+    /// <summary>
+    /// How far ops that integrate per frame (damping, springs, simulations) advance this frame, in seconds. Live it is
+    /// how long the previous frame stayed on screen, or the locked frame duration with
+    /// <see cref="UseLockedFrameDuration"/>; the file time step while rendering to file; or
+    /// <see cref="FixedFrameDurationSec"/> while that is set.
+    /// </summary>
+    public static double LastFrameDuration => FixedFrameDurationSec ?? _lastFrameDuration;
+
+    /// <summary>
+    /// How far playback time advanced this frame, in seconds: always the time the previous frame really stayed on
+    /// screen (or the file time step), so the timeline and the audio that follows it keep real time.
+    /// </summary>
+    public static double LastPlaybackStepSec => FixedFrameDurationSec ?? _lastPlaybackStepSec;
+
+    /// <summary>
+    /// Makes <see cref="LastFrameDuration"/> the locked frame duration (one refresh, or the frame the frame-rate
+    /// setting asks for) even when a frame was dropped. Paths of particles and damped values then stay even, and a
+    /// dropped frame makes them lag for that frame instead of catching up. On by default, so the Player and exports
+    /// behave like the editor's default; the editor sets it from the user's setting every frame.
+    /// </summary>
+    public static bool UseLockedFrameDuration { get; set; } = true;
+
+    /// <summary>
+    /// While set, <see cref="LastFrameDuration"/> returns this instead of a measured duration, so frame-duration
+    /// dependent ops (damping, springs, simulations) step identically on every machine and display. Set by export
+    /// (one frame of the export rate) and by visual reference tests (1/60 s per evaluation step).
+    /// </summary>
+    public static double? FixedFrameDurationSec { get; set; }
     public double LastFrameDurationInBars => BarsFromSeconds(LastFrameDuration);
         
     public virtual void Update(bool idleMotionEnabled = false)
@@ -101,10 +137,11 @@ public class Playback
         Current = this;
         var currentRuntime = IsRenderingToFile ?   TimeInSecs : RunTimeInSecs;
 
-        LastFrameDuration = currentRuntime - _lastFrameStart;
+        var wallClockDuration = currentRuntime - _lastFrameStart;
         _lastFrameStart = currentRuntime;
+        UpdateFrameDurations(wallClockDuration);
 
-        var timeSinceLastFrameInSecs = LastFrameDuration;
+        var timeSinceLastFrameInSecs = LastPlaybackStepSec;
         var isPlaying = Math.Abs(PlaybackSpeed) > 0.001;
 
         if (IsRenderingToFile)
@@ -153,8 +190,34 @@ public class Playback
     {
         return bars * 240.0 / Bpm;
     }
-        
+
+    /// <summary>
+    /// Sets <see cref="LastFrameDuration"/> and <see cref="LastPlaybackStepSec"/> from the frame recorded with
+    /// <see cref="FrameTiming.RecordFrameStart"/>. Rendering to file, or a second update within one frame, uses the
+    /// wall-clock (or file time) duration for both.
+    /// </summary>
+    protected void UpdateFrameDurations(double wallClockDuration)
+    {
+        if (IsRenderingToFile || FrameTiming.RecordedFrameCount == _lastUsedTimingFrame)
+        {
+            _lastPlaybackStepSec = wallClockDuration;
+            _lastFrameDuration = wallClockDuration;
+            return;
+        }
+
+        _lastUsedTimingFrame = FrameTiming.RecordedFrameCount;
+        _lastPlaybackStepSec = FrameTiming.VisualDeltaSec;
+        _lastFrameDuration = UseLockedFrameDuration ? FrameTiming.LockedFrameDurationSec : FrameTiming.VisualDeltaSec;
+    }
+
+    /** Per-frame simulations were tuned at 60 fps. */
+    private const double ReferenceFrameDurationSec = 1.0 / 60.0;
+
     private static double _lastFrameStart;
+    private static double _lastFrameDuration;
+    private static double _lastPlaybackStepSec;
+    private static long _lastUsedTimingFrame = -1;
+    private double _frameSpeedFactorForFileRendering = 1;
     private double _previousTimeInBars;
     private static readonly Stopwatch RunTimeWatch = Stopwatch.StartNew();
     private bool _isRenderingToFile;

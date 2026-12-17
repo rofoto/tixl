@@ -1,6 +1,6 @@
 using SharpGLTF.Schema2;
 using T3.Core.Rendering;
-using T3.Core.Utils.Geometry;
+using T3.Core.Utils.Math3d;
 
 namespace Lib.mesh.@_;
 
@@ -34,9 +34,8 @@ internal sealed class LoadGltf : Instance<LoadGltf>, IDescriptiveFilename, IStat
             try
             {            
                 var model = ModelRoot.Load(fullPath);
-            
-                if(childIndexChanged)
-                    UpdateBuffers(model, childIndex);
+                _lastErrorMessage = null;
+                UpdateBuffers(model, childIndex);
             }
             catch (Exception e)
             {

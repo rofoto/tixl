@@ -1,0 +1,44 @@
+{
+  "FormatVersion": 3,
+  "Id": "0b8f2d4e-6a1c-47d3-9f5e-8c2a1b7d4e60"/*SendToOutput*/,
+  "Inputs": [
+    {
+      "Id": "1a50c781-1a20-4736-9ec4-60ff2254a537"/*ExposeToParents*/,
+      "DefaultValue": false
+    },
+    {
+      "Id": "1d83a6f2-49c0-4e17-8b5d-c72e90fa4b36"/*Color*/,
+      "DefaultValue": {
+        "X": 1.0,
+        "Y": 1.0,
+        "Z": 1.0,
+        "W": 1.0
+      }
+    },
+    {
+      "Id": "3125e84e-8644-46a9-8fae-e88ed06731f4"/*ResolutionFrom*/,
+      "DefaultValue": 2
+    },
+    {
+      "Id": "3c7f1e58-0a94-4d62-b8f3-2e5d9a0c4b17"/*ResolutionOverride*/,
+      "DefaultValue": {
+        "X": 0,
+        "Y": 0
+      }
+    },
+    {
+      "Id": "8a4dd1b3-2e6f-4c25-9d0a-7f3b61c8e942"/*Texture*/,
+      "DefaultValue": null
+    },
+    {
+      "Id": "9a1c4f7e-2d38-4b6a-8e50-1f7c3d9b0a24"/*Update*/,
+      "DefaultValue": true
+    },
+    {
+      "Id": "fd8d094d-dd51-4659-8aab-ca9a028bee33"/*ResolutionFactor*/,
+      "DefaultValue": 1.0
+    }
+  ],
+  "Children": [],
+  "Connections": []
+}

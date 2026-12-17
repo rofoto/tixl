@@ -67,7 +67,6 @@ namespace Lib.io.audio
 
         private Guid _operatorId;
         private bool _wasPausedLastFrame;
-        private bool _previousPlayTrigger;
         private int _lastPlaybackFrame = int.MinValue / 2;
         private readonly AdsrCalculator _calculator = new();
         private readonly AudioGraphNode _node;
@@ -79,32 +78,16 @@ namespace Lib.io.audio
             GetLevel.UpdateAction += UpdateStatus;
 
             // The engine owns the stream's lifetime, triggers and position; routed into a bus, the graph owns
-            // only its mixer membership and gain. Un-buffered, so a trigger stays as responsive as before.
-            _node = new AudioGraphNode(this) { ExternallyManagedChannel = true };
+            // only its routing and gain.
+            _node = new AudioGraphNode(this);
             AudioReference.Value = _node;
             AudioReference.UpdateAction += UpdateAudioReference;
         }
 
-        // Wired into the graph, or auto-collected by a bus/combine (which stamps the node) — either way the
-        // graph has taken the channel, and the engine must stand down from level and mixer membership.
+        // Only a bus collecting the node (it stamps every leaf it takes) means the graph has taken the channel.
+        // A wire alone is not enough: a [CombineAudio] that no bus pulls would leave the stream silent at volume 0.
         private bool IsRoutedToGraph()
-            => IsAudioReferenceWired() || Playback.FrameCount - _node.LastCollectedFrame <= GraphFrameSlack;
-
-        private bool IsAudioReferenceWired()
-        {
-            var connections = Parent?.Symbol.Connections;
-            if (connections == null)
-                return false;
-
-            for (var i = 0; i < connections.Count; i++)
-            {
-                var c = connections[i];
-                if (c.SourceParentOrChildId == SymbolChildId && c.SourceSlotId == AudioReference.Id)
-                    return true;
-            }
-
-            return false;
-        }
+            => Playback.FrameCount - _node.LastCollectedFrame <= GraphFrameSlack;
 
         // Evaluation by a bus is itself the drive: wiring the sampler into the graph is enough to play it,
         // without also routing Result into a command chain. Unlike a video, a sampler has no picture whose
@@ -147,8 +130,7 @@ namespace Lib.io.audio
 
             string filePath = AudioFile.GetValue(context);
             bool shouldPlay = PlayAudio.GetValue(context);
-
-            var shouldStop = StopAudio.GetValue(context) || !shouldPlay;
+            var stopRequested = StopAudio.GetValue(context);
             var shouldPause = PauseAudio.GetValue(context);
             var volume = Volume.GetValue(context);
             var mute = Mute.GetValue(context);
@@ -174,24 +156,19 @@ namespace Lib.io.audio
             _calculator.SetMode(triggerMode);
             _calculator.SetDuration(duration);
 
-            // Detect play trigger edges for ADSR
-            var risingEdge = shouldPlay && !_previousPlayTrigger;
-            var fallingEdge = !shouldPlay && _previousPlayTrigger;
-            _previousPlayTrigger = shouldPlay;
+            if (useEnvelope)
+                _calculator.Update(shouldPlay, context.LocalFxTime, attack, decay, sustain, release, triggerMode, duration);
 
+            // A one-frame trigger pulse must not end the sample, and with an envelope the stream has to outlive
+            // the gate until the release has faded out.
+            bool shouldStop;
             if (useEnvelope)
             {
-                if (risingEdge)
-                {
-                    _calculator.TriggerAttack();
-                }
-                else if (fallingEdge && triggerMode == AdsrCalculator.TriggerMode.Gate)
-                {
-                    _calculator.TriggerRelease();
-                }
-
-                // Update envelope (frame-based for UI display)
-                _calculator.Update(shouldPlay, context.LocalFxTime, attack, decay, sustain, release, triggerMode, duration);
+                shouldStop = stopRequested || !_calculator.IsActive;
+            }
+            else
+            {
+                shouldStop = stopRequested || (triggerMode == AdsrCalculator.TriggerMode.Gate && !shouldPlay);
             }
 
             // Apply envelope to volume only if UseEnvelope is enabled
@@ -224,7 +201,7 @@ namespace Lib.io.audio
             // The graph applies the level the engine just stood down from, envelope included, so a group
             // volume or a duck scales the sampler the same way it scales any other source.
             _node.Gain = mute ? 0f : envelopeModulatedVolume;
-            _node.SourceChannel = AudioEngine.TryGetOperatorChannel(_operatorId, out var channel) ? channel : 0;
+            AudioEngine.TryGetOperatorChannel(_operatorId, out _node.SourceChannel);
 
             IsPlaying.Value = AudioEngine.IsOperatorStreamPlaying(_operatorId);
             GetLevel.Value = AudioEngine.GetOperatorLevel(_operatorId);

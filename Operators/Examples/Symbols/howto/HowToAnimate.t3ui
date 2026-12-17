@@ -1,0 +1,1140 @@
+{
+  "FormatVersion": 3,
+  "Id": "9b1a1ff1-2935-4d9a-880f-897a7f8885ad"/*HowToAnimate*/,
+  "Description": "An interactive playground that illustrates various methods to animate things in Tooll.\n\n[Value]",
+  "SymbolTags": "3",
+  "InputUis": [],
+  "SymbolChildUis": [
+    {
+      "ChildId": "00b7b514-f6a7-4adb-b6bf-04bc98a9c617",
+      "SymbolName": "Lib.numbers.anim.animators.TriggerAnim",
+      "SectionId": "e297379b-e86e-465d-9470-b7744aaf4b80",
+      "Position": {
+        "X": 2864.5935,
+        "Y": 419.32233
+      }
+    },
+    {
+      "ChildId": "0313aef1-7de5-4f01-8857-6fe06cefb103",
+      "SymbolName": "Lib.image.generate._obsolete._BlobOld",
+      "SectionId": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Position": {
+        "X": 1699.4695,
+        "Y": 166.24576
+      }
+    },
+    {
+      "ChildId": "05f16d8d-3868-4740-b0fa-61df5f7e0932",
+      "SymbolName": "Lib.numbers.bool.logic.Trigger",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1314.6083,
+        "Y": 535.49713
+      }
+    },
+    {
+      "ChildId": "0e0db0d7-face-4ba8-93d9-ee528e288b12",
+      "SymbolName": "Lib.numbers.anim.animators.TriggerAnim",
+      "SectionId": "95812bb4-d98b-4bbe-b7e7-577c881298ca",
+      "Position": {
+        "X": 2704.688,
+        "Y": 238.54504
+      }
+    },
+    {
+      "ChildId": "0f990286-95e1-4f3b-bc48-c15fa24e4559",
+      "SymbolName": "Lib.numbers.float.basic.Modulo",
+      "SectionId": "02b96af0-3803-4ddb-af58-2f839afe52c1",
+      "Position": {
+        "X": -197.0729,
+        "Y": 808.23035
+      }
+    },
+    {
+      "ChildId": "13723a46-c777-4fb3-98df-8489fa480a32",
+      "SymbolName": "Lib.numbers.float.basic.Modulo",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1464.6083,
+        "Y": 664.49713
+      }
+    },
+    {
+      "ChildId": "148f3967-86fd-4cb3-9059-7483e09c99db",
+      "SymbolName": "Lib.numbers.anim.time.Time",
+      "SectionId": "531dc9b0-ad02-4259-9719-5977dcc4adba",
+      "Position": {
+        "X": -358.13828,
+        "Y": 571.683
+      }
+    },
+    {
+      "ChildId": "15e47922-80f8-43da-b425-f5a083cf0dd7",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Position": {
+        "X": 2496.8406,
+        "Y": 392.57425
+      }
+    },
+    {
+      "ChildId": "18453b94-56c2-48af-9dbb-c22f59979eac",
+      "SymbolName": "Lib.render.basic.Layer2d",
+      "SectionId": "61c00d70-55f1-496d-ab8b-d75387a440e6",
+      "Position": {
+        "X": 27.697433,
+        "Y": 118.32245
+      }
+    },
+    {
+      "ChildId": "1c06f740-adf3-43c8-8ce8-dacbdf159e30",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "02b96af0-3803-4ddb-af58-2f839afe52c1",
+      "Position": {
+        "X": -197.0729,
+        "Y": 864.23035
+      }
+    },
+    {
+      "ChildId": "28eb5a2d-00d7-4908-9bb9-3addca60fcdc",
+      "SymbolName": "Lib.numbers.anim.animators.SequenceAnim",
+      "SectionId": "d5214db2-60b4-42b3-9a43-3297dd325454",
+      "Position": {
+        "X": 231.68253,
+        "Y": 649.39026
+      }
+    },
+    {
+      "ChildId": "2ae322d2-fefc-47e4-bab7-7cb30398df46",
+      "SymbolName": "Lib.render.basic.Text",
+      "SectionId": "10deadb1-757b-4c5a-a798-7184a5868feb",
+      "Position": {
+        "X": 2064.758,
+        "Y": 181.8053
+      }
+    },
+    {
+      "ChildId": "336927ed-4ed7-4df9-965f-ad8dcacda22a",
+      "SymbolName": "Lib.numbers.float.basic.Pow",
+      "SectionId": "02b96af0-3803-4ddb-af58-2f839afe52c1",
+      "Position": {
+        "X": -47.07303,
+        "Y": 808.23035
+      }
+    },
+    {
+      "ChildId": "3458ff59-b0cf-4d68-9fe3-065daa18b4fe",
+      "SymbolName": "Lib.numbers.float.random.PerlinNoise",
+      "SectionId": "d1a48210-aa37-4a47-bc5b-ecb4974738b2",
+      "Position": {
+        "X": -236.31256,
+        "Y": 406.065
+      }
+    },
+    {
+      "ChildId": "3b69dddf-5444-4190-824f-7ce75da7bec0",
+      "SymbolName": "Lib.numbers.int.logic.CountInt",
+      "SectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Position": {
+        "X": 2701.5754,
+        "Y": 787.6715
+      }
+    },
+    {
+      "ChildId": "3d990140-3be5-4488-9a48-99214fc046b1",
+      "SymbolName": "Lib.numbers.color.BlendColors",
+      "SectionId": "95812bb4-d98b-4bbe-b7e7-577c881298ca",
+      "Position": {
+        "X": 3002.898,
+        "Y": 182.54504
+      }
+    },
+    {
+      "ChildId": "3f74624d-2191-4390-a609-fc7bf8c5e781",
+      "SymbolName": "Lib.io.audio.AudioReaction",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1314.6083,
+        "Y": 621.49713
+      }
+    },
+    {
+      "ChildId": "4802b1d2-fbdc-4262-9b9f-8930e7848bb2",
+      "SymbolName": "Types.Values.String",
+      "SectionId": "c160e623-08f7-4ba0-b9ee-701fa728eec6",
+      "Position": {
+        "X": 2928.2278,
+        "Y": 615.6715
+      }
+    },
+    {
+      "ChildId": "4ab1615c-525f-4e80-9a6e-84f810376b61",
+      "SymbolName": "Lib.numbers.float.basic.Sum",
+      "SectionId": "e297379b-e86e-465d-9470-b7744aaf4b80",
+      "Position": {
+        "X": 3115.2498,
+        "Y": 428.31335
+      }
+    },
+    {
+      "ChildId": "4afcba9a-0694-4110-9cb3-27ad7122e4ce",
+      "SymbolName": "Lib.numbers.color.SampleGradient",
+      "SectionId": "95812bb4-d98b-4bbe-b7e7-577c881298ca",
+      "Position": {
+        "X": 2852.898,
+        "Y": 182.54504
+      },
+      "ConnectionStyleOverrides": [
+        {
+          "Id": "963611e7-f55e-4c94-96e6-34e195558a2b",
+          "Style": "FadedOut"
+        }
+      ]
+    },
+    {
+      "ChildId": "5278aace-8eee-4cb0-a3fb-6a95e8121b36",
+      "SymbolName": "Lib.string.random.MockStrings",
+      "SectionId": "c160e623-08f7-4ba0-b9ee-701fa728eec6",
+      "Position": {
+        "X": 2761.5754,
+        "Y": 666.0719
+      }
+    },
+    {
+      "ChildId": "5430f1a7-5ca9-4665-a7e2-344ff3888b51",
+      "SymbolName": "Lib.numbers.vec3.PerlinNoise3",
+      "SectionId": "363650ae-441e-4058-9319-6c33eea9d63f",
+      "Position": {
+        "X": 236.35913,
+        "Y": 1086.2256
+      }
+    },
+    {
+      "ChildId": "571f2111-eaf3-49f5-9468-2616c3871ae7",
+      "SymbolName": "Lib.render.transform.Transform",
+      "SectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Position": {
+        "X": 3484.3596,
+        "Y": 395.9652
+      }
+    },
+    {
+      "ChildId": "5c8a458a-7f48-43ce-af05-d6ac943f5a3c",
+      "SymbolName": "Lib.mesh.modify.PickMeshBuffer",
+      "SectionId": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Position": {
+        "X": 3058.595,
+        "Y": 890.0475
+      }
+    },
+    {
+      "ChildId": "601b2b0f-01ba-46b9-b54b-5df317984e05",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Position": {
+        "X": 1523.8851,
+        "Y": 302.6066
+      }
+    },
+    {
+      "ChildId": "63357015-06ec-4c8c-a592-0be05ab54626",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1965.6283,
+        "Y": 683.91223
+      }
+    },
+    {
+      "ChildId": "683900dd-55c1-453c-8196-113fceb76220",
+      "SymbolName": "Lib.numbers.vec2.PerlinNoise2",
+      "SectionId": "363650ae-441e-4058-9319-6c33eea9d63f",
+      "Position": {
+        "X": 236.35913,
+        "Y": 1030.2256
+      }
+    },
+    {
+      "ChildId": "6b4246f8-5478-4095-8a6c-106a4bdadc73",
+      "SymbolName": "Lib.string.logic.PickStringPart",
+      "SectionId": "c160e623-08f7-4ba0-b9ee-701fa728eec6",
+      "Position": {
+        "X": 2928.2278,
+        "Y": 658.6715
+      }
+    },
+    {
+      "ChildId": "6d90c12b-b3da-45ce-988c-93bef31f2e80",
+      "SymbolName": "Lib.numbers.anim.animators.TriggerAnim",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1813.4855,
+        "Y": 527.49664
+      }
+    },
+    {
+      "ChildId": "70cf0a17-afbc-4bc4-828f-6a075d890cac",
+      "SymbolName": "Lib.numbers.anim._obsolete._Time_old",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1314.6083,
+        "Y": 664.49713
+      }
+    },
+    {
+      "ChildId": "72370a04-05e0-4602-ad47-0d5c67f3caf9",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "7333c3c1-a0f0-41c9-9fd8-518804226909",
+      "Position": {
+        "X": 231.19638,
+        "Y": 381.4257
+      }
+    },
+    {
+      "ChildId": "728f86d7-f3ac-4a4f-9d62-30ec4a1eea30",
+      "SymbolName": "Lib.io.audio.AudioReaction",
+      "SectionId": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Position": {
+        "X": 1300.7869,
+        "Y": 268.84586
+      }
+    },
+    {
+      "ChildId": "72b899b2-83ef-408a-aaca-c64ef418303d",
+      "SymbolName": "Lib.numbers.float.basic.Add",
+      "SectionId": "531dc9b0-ad02-4259-9719-5977dcc4adba",
+      "Position": {
+        "X": -47.07289,
+        "Y": 564.01086
+      }
+    },
+    {
+      "ChildId": "742a5264-6b48-4b1a-b134-21d16d5d9f3c",
+      "SymbolName": "Lib.mesh.generate.TorusMesh",
+      "SectionId": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Position": {
+        "X": 2908.595,
+        "Y": 890.0475
+      }
+    },
+    {
+      "ChildId": "79c41dfc-33c4-45a8-8279-51e958f31ce8",
+      "SymbolName": "Lib.numbers.anim.animators.TriggerAnim",
+      "SectionId": "e297379b-e86e-465d-9470-b7744aaf4b80",
+      "Position": {
+        "X": 2761.5754,
+        "Y": 476.98376
+      }
+    },
+    {
+      "ChildId": "7a930515-14a5-4155-ab9a-e031b8ecf182",
+      "SymbolName": "Lib.numbers.anim.animators.TriggerAnim",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1813.4855,
+        "Y": 583.49664
+      }
+    },
+    {
+      "ChildId": "7c817b05-8185-4241-aab5-c2f799ea60bb",
+      "SymbolName": "Lib.numbers.anim.time.Time",
+      "SectionId": "d1a48210-aa37-4a47-bc5b-ecb4974738b2",
+      "Position": {
+        "X": -395.7377,
+        "Y": 337.43445
+      }
+    },
+    {
+      "ChildId": "83f3b379-fa6c-406b-a820-ad10f5035caa",
+      "SymbolName": "Lib.numbers.bool.combine.Any",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1631.7496,
+        "Y": 527.36566
+      }
+    },
+    {
+      "ChildId": "855f1ca1-42ac-4ad6-9030-12821236102a",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "7333c3c1-a0f0-41c9-9fd8-518804226909",
+      "Position": {
+        "X": 231.19638,
+        "Y": 467.4257
+      }
+    },
+    {
+      "ChildId": "8673bcc9-4db5-4c56-98dc-218cffc563aa",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1314.6083,
+        "Y": 578.49713
+      }
+    },
+    {
+      "ChildId": "8aa869d6-0115-4690-a97e-a462e0bf9663",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "0f56d01a-e2bd-4948-8357-f52caa52a7ae",
+      "Position": {
+        "X": 235.7081,
+        "Y": 776.65234
+      }
+    },
+    {
+      "ChildId": "8b92443a-feb0-4030-ae0b-b170f42c8b14",
+      "SymbolName": "Lib.numbers.float.adjust.Remap",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1963.4855,
+        "Y": 527.49664
+      }
+    },
+    {
+      "ChildId": "8d780e68-0ff3-43c8-a061-3bb327d23772",
+      "SymbolName": "Lib.numbers.float.process.HasValueDecreased",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1614.6083,
+        "Y": 664.49713
+      }
+    },
+    {
+      "ChildId": "95a18394-0bbe-4e45-81b8-a048fe6a5a37",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "0f56d01a-e2bd-4948-8357-f52caa52a7ae",
+      "Position": {
+        "X": 235.7081,
+        "Y": 819.65234
+      }
+    },
+    {
+      "ChildId": "992bd107-7842-4405-8026-924ca2f7bac7",
+      "SymbolName": "Lib.numbers.float.trigonometry.Sin",
+      "SectionId": "531dc9b0-ad02-4259-9719-5977dcc4adba",
+      "Position": {
+        "X": -197.0729,
+        "Y": 564.01086
+      }
+    },
+    {
+      "ChildId": "9b240082-3647-4769-9792-2a479c94910e",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "7333c3c1-a0f0-41c9-9fd8-518804226909",
+      "Position": {
+        "X": 231.68253,
+        "Y": 292.2421
+      }
+    },
+    {
+      "ChildId": "9c6bf24a-41b5-4678-a23e-355332e3c424",
+      "SymbolName": "Lib.string.transform.ChangeCase",
+      "SectionId": "c160e623-08f7-4ba0-b9ee-701fa728eec6",
+      "Position": {
+        "X": 3228.2278,
+        "Y": 615.6715
+      }
+    },
+    {
+      "ChildId": "9d9fbf31-c57d-4ba8-be58-eeadf2e697ad",
+      "SymbolName": "Lib.image.generate.basic.RenderTarget",
+      "SectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Style": "Resizable",
+      "Size": {
+        "X": 294.64554,
+        "Y": 54.225796
+      },
+      "Position": {
+        "X": 3797.9329,
+        "Y": 203.21893
+      }
+    },
+    {
+      "ChildId": "a36cd73f-3324-44f2-bc6a-e7ffc429f49f",
+      "SymbolName": "Lib.mesh.draw.DrawMesh",
+      "SectionId": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Position": {
+        "X": 3208.595,
+        "Y": 890.0475
+      }
+    },
+    {
+      "ChildId": "a5894797-6104-49d1-b8d8-00b9812b359a",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "7333c3c1-a0f0-41c9-9fd8-518804226909",
+      "Position": {
+        "X": 231.68253,
+        "Y": 335.24216
+      }
+    },
+    {
+      "ChildId": "a75e25b9-48a1-454c-985e-8bd9d08e2073",
+      "SymbolName": "Lib.numbers.anim._obsolete.Counter",
+      "SectionId": "95812bb4-d98b-4bbe-b7e7-577c881298ca",
+      "Position": {
+        "X": 2702.898,
+        "Y": 182.54504
+      }
+    },
+    {
+      "ChildId": "ab4ca174-ac94-4f69-807a-1cb99222bf4e",
+      "SymbolName": "Types.Values.Vector3",
+      "SectionId": "d1a48210-aa37-4a47-bc5b-ecb4974738b2",
+      "Position": {
+        "X": -6.806137,
+        "Y": 313.69794
+      }
+    },
+    {
+      "ChildId": "b018e27d-f80b-4c37-a929-39dbaca6c528",
+      "SymbolName": "Lib.numbers.color.SampleGradient",
+      "SectionId": "95812bb4-d98b-4bbe-b7e7-577c881298ca",
+      "Position": {
+        "X": 2852.898,
+        "Y": 238.54504
+      }
+    },
+    {
+      "ChildId": "b0c738d3-14e5-45af-85ee-8f0c9d4aef95",
+      "SymbolName": "Lib.numbers.float.random.PerlinNoise",
+      "SectionId": "531dc9b0-ad02-4259-9719-5977dcc4adba",
+      "Position": {
+        "X": -197.0729,
+        "Y": 620.01086
+      }
+    },
+    {
+      "ChildId": "b8254578-edb0-4506-84a3-8fa34397f9fb",
+      "SymbolName": "Lib.mesh.generate.CylinderMesh",
+      "SectionId": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Position": {
+        "X": 2908.595,
+        "Y": 976.0475
+      }
+    },
+    {
+      "ChildId": "b9b2b384-fb88-4a59-a202-6783b99e76e6",
+      "SymbolName": "Lib.numbers.curve.SampleCurve",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 1965.6283,
+        "Y": 627.91223
+      }
+    },
+    {
+      "ChildId": "bb8fd2be-6949-4adb-beba-352edf93cba1",
+      "SymbolName": "Lib.render.camera.OrbitCamera",
+      "SectionId": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Position": {
+        "X": 3358.595,
+        "Y": 890.0475
+      }
+    },
+    {
+      "ChildId": "bbedfcb7-677c-483f-97af-a93cd358310b",
+      "SymbolName": "Lib.string.combine.CombineStrings",
+      "SectionId": "c160e623-08f7-4ba0-b9ee-701fa728eec6",
+      "Position": {
+        "X": 3078.2278,
+        "Y": 615.6715
+      }
+    },
+    {
+      "ChildId": "bd5afbb6-d96b-459d-9cc6-c2edde16b61f",
+      "SymbolName": "Lib.render.transform.Group",
+      "SectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Position": {
+        "X": 3634.3596,
+        "Y": 394.97052
+      }
+    },
+    {
+      "ChildId": "bdae8c89-e17a-44b8-ad72-f727e0242405",
+      "SymbolName": "Lib.numbers.color.SampleGradient",
+      "SectionId": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Position": {
+        "X": 1523.8851,
+        "Y": 164.4183
+      }
+    },
+    {
+      "ChildId": "c68df065-f78f-4bd2-9a0b-cc421158b84b",
+      "SymbolName": "Lib.render.basic.Text",
+      "SectionId": "e297379b-e86e-465d-9470-b7744aaf4b80",
+      "Position": {
+        "X": 3334.3596,
+        "Y": 395.9652
+      }
+    },
+    {
+      "ChildId": "c86a1f1a-1b8d-4fe0-89a8-529f625410fd",
+      "SymbolName": "Lib.numbers.anim.animators.SequenceAnim",
+      "SectionId": "d5214db2-60b4-42b3-9a43-3297dd325454",
+      "Position": {
+        "X": 231.68253,
+        "Y": 606.39026
+      }
+    },
+    {
+      "ChildId": "cd4606fc-1fd3-49cc-9a8e-f208a2551cfe",
+      "SymbolName": "Lib.numbers.float.trigonometry.Sin",
+      "SectionId": "d1a48210-aa37-4a47-bc5b-ecb4974738b2",
+      "Position": {
+        "X": -236.31256,
+        "Y": 350.06494
+      }
+    },
+    {
+      "ChildId": "d0f693d6-1f2b-4ddb-a312-061df9948e43",
+      "SymbolName": "Lib.numbers.float.basic.Modulo",
+      "SectionId": "d1a48210-aa37-4a47-bc5b-ecb4974738b2",
+      "Position": {
+        "X": -236.31256,
+        "Y": 305.07227
+      }
+    },
+    {
+      "ChildId": "d1b1ec34-7218-4528-8049-b2916651184e",
+      "SymbolName": "Lib.io.audio.AudioReaction",
+      "SectionId": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Position": {
+        "X": 1300.7869,
+        "Y": 165.33206
+      }
+    },
+    {
+      "ChildId": "d62427f8-b0ca-46a6-b905-9c0b6996a2fd",
+      "SymbolName": "Lib.numbers.anim.time.Time",
+      "SectionId": "61c00d70-55f1-496d-ab8b-d75387a440e6",
+      "Position": {
+        "X": -112.30257,
+        "Y": 153.32245
+      }
+    },
+    {
+      "ChildId": "d8264630-7310-4c0c-baf8-d4ada4ed4a83",
+      "SymbolName": "Types.Values.Vector4",
+      "SectionId": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Position": {
+        "X": 2165.0027,
+        "Y": 571.4458
+      }
+    },
+    {
+      "ChildId": "e189b5b6-de84-4a34-881c-9e2704f4512c",
+      "SymbolName": "Lib.numbers.anim._obsolete._Time_old",
+      "SectionId": "02b96af0-3803-4ddb-af58-2f839afe52c1",
+      "Position": {
+        "X": -347.0729,
+        "Y": 808.23035
+      }
+    },
+    {
+      "ChildId": "e2b60d54-7aba-4143-bd42-93dec16c259c",
+      "SymbolName": "Lib.numbers.floats.basic.FloatsToList",
+      "SectionId": "558cb89d-7c4c-42fb-a837-fa6eec50fcf6",
+      "Style": "Resizable",
+      "Size": {
+        "X": 29.23488,
+        "Y": 220.53563
+      },
+      "Position": {
+        "X": 946.38696,
+        "Y": 311.3427
+      }
+    },
+    {
+      "ChildId": "e45d08b9-b612-4aa0-bfa4-d9e5086e8770",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "7333c3c1-a0f0-41c9-9fd8-518804226909",
+      "Position": {
+        "X": 231.19638,
+        "Y": 424.4257
+      }
+    },
+    {
+      "ChildId": "e8cd0c7f-f6ff-45fb-9d76-6b16e37b4e07",
+      "SymbolName": "Lib.numbers.float.adjust.Remap",
+      "SectionId": "e297379b-e86e-465d-9470-b7744aaf4b80",
+      "Position": {
+        "X": 2928.2278,
+        "Y": 477.73456
+      }
+    },
+    {
+      "ChildId": "efcd365f-6cc1-4ade-91a9-cd6f9b3feaa0",
+      "SymbolName": "Lib.numbers.anim.animators.AnimValue",
+      "SectionId": "363650ae-441e-4058-9319-6c33eea9d63f",
+      "Position": {
+        "X": 236.35913,
+        "Y": 974.22534
+      }
+    },
+    {
+      "ChildId": "f05f819b-dc35-4855-a497-74424b41cea2",
+      "SymbolName": "Lib.numbers.float.adjust.Remap",
+      "SectionId": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Position": {
+        "X": 1523.8851,
+        "Y": 222.24582
+      }
+    },
+    {
+      "ChildId": "f99bb023-4fc0-44e6-af91-7cb2f8040aa0",
+      "SymbolName": "Lib.mesh.generate.CubeMesh",
+      "SectionId": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Position": {
+        "X": 2908.595,
+        "Y": 933.0476
+      }
+    }
+  ],
+  "OutputUis": [
+    {
+      "OutputId": "23bc598c-e87d-4993-9e09-b4676e302e61"/*ColorBuffer*/,
+      "Position": {
+        "X": 4287.2764,
+        "Y": 60.215057
+      }
+    }
+  ],
+  "Sections": [
+    {
+      "Id": "0059af6e-4f43-4a20-81ee-064d0f932e1a",
+      "Label": "...and pick from a list of meshes to draw.",
+      "ParentSectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 2850.385,
+        "Y": 830.0475
+      },
+      "Size": {
+        "X": 680.0,
+        "Y": 229.0
+      }
+    },
+    {
+      "Id": "02b96af0-3803-4ddb-af58-2f839afe52c1",
+      "Title": "nerds call them \"Normalized\" or \"Saturated\".\nThe Pow function is very useful to add easing to your normalized values.\n\n",
+      "Label": "If values fall in the range between 0 and 1, ",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": -407.0729,
+        "Y": 690.3607
+      },
+      "Size": {
+        "X": 600.57446,
+        "Y": 251.09338
+      }
+    },
+    {
+      "Id": "0f56d01a-e2bd-4948-8357-f52caa52a7ae",
+      "Title": "It can be useful to drive continuous values like rotations and phases.",
+      "Label": "[Counter] Similar to [AnimValue].",
+      "ParentSectionId": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 227.11502,
+        "Y": 701.56165
+      },
+      "Size": {
+        "X": 688.1935,
+        "Y": 184.6991
+      }
+    },
+    {
+      "Id": "10deadb1-757b-4c5a-a798-7184a5868feb",
+      "Title": "\nYou can animate any scalar and vector parameter in the parameter window.\n\nAnimated operators have a small orange \"animation\" tag in the corner, \nlike this one:",
+      "Label": "TiXL also provides possibilities for keyframe animations.",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 1889.5944,
+        "Y": 35.744354
+      },
+      "Size": {
+        "X": 553.3094,
+        "Y": 331.04028
+      }
+    },
+    {
+      "Id": "1e8fabb8-c4ff-42e8-bf8a-a8063a46a54b",
+      "Title": "This playground shows some examples. \nTry to select the operators at the end of each graph and play with them.\n\n(please activate the Idle Motion mode in the time controls)",
+      "Label": "TiXL is all about animation, so there are endless possibilities for it. ",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": -407.8169,
+        "Y": -171.97456
+      },
+      "Size": {
+        "X": 1527.809,
+        "Y": 204.4709
+      }
+    },
+    {
+      "Id": "363650ae-441e-4058-9319-6c33eea9d63f",
+      "Title": "to make things jiggle in a natural way.\nPerfect for camera shaking and so many other things.",
+      "Label": "[PerlinNoise] is the go-to algorithm ",
+      "ParentSectionId": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 227.03085,
+        "Y": 886.26074
+      },
+      "Size": {
+        "X": 688.2776,
+        "Y": 259.26575
+      }
+    },
+    {
+      "Id": "531dc9b0-ad02-4259-9719-5977dcc4adba",
+      "Label": "You can always combine things.",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": -407.8169,
+        "Y": 466.30444
+      },
+      "Size": {
+        "X": 599.6805,
+        "Y": 214.05621
+      }
+    },
+    {
+      "Id": "558cb89d-7c4c-42fb-a837-fa6eec50fcf6",
+      "Label": "Click me",
+      "ParentSectionId": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 915.3085,
+        "Y": 243.40295
+      },
+      "Size": {
+        "X": 201.4292,
+        "Y": 458.1587
+      }
+    },
+    {
+      "Id": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Title": "These operators are such powerful tools that we should explain them \nin detail:",
+      "Label": "Some operators are animated.",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 212.32788,
+        "Y": 41.12854
+      },
+      "Size": {
+        "X": 907.6642,
+        "Y": 1389.7975
+      }
+    },
+    {
+      "Id": "61c00d70-55f1-496d-ab8b-d75387a440e6",
+      "Title": "Notice that TiXL's time is not in secs but in musical bars - 4 beats is 1 bar.\n4 bars form a measure. This means that your animation\nwill work for all BPM rates!\n\n\n",
+      "Label": "Using time. ",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": -407.8169,
+        "Y": 41.12854
+      },
+      "Size": {
+        "X": 599.6805,
+        "Y": 166.42197
+      }
+    },
+    {
+      "Id": "6e01257e-ea2a-426e-95f1-57706f756c0c",
+      "Title": "Take a look at the following example:\n\nA different version of effects is triggered if any of the events on the left occur.",
+      "Label": "Another powerful option for procedural animation is [TriggerAnim].",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 1276.4916,
+        "Y": 389.44254
+      },
+      "Size": {
+        "X": 1166.4122,
+        "Y": 378.22897
+      }
+    },
+    {
+      "Id": "7333c3c1-a0f0-41c9-9fd8-518804226909",
+      "Title": "AKA \"LFO\" (Low-frequency operator).\nYou can adjust its main parameters directly by holding \nthe CTRL key.\n- Drag Up/Down on the left adjusts the rate in steps /4x4\n- Drag the graph to adjust ratio and bias",
+      "Label": "[AnimValue] operator",
+      "ParentSectionId": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 225.75876,
+        "Y": 127.2958
+      },
+      "Size": {
+        "X": 689.5497,
+        "Y": 392.12656
+      }
+    },
+    {
+      "Id": "95812bb4-d98b-4bbe-b7e7-577c881298ca",
+      "Title": "by cycling through a gradient. Notice how [Counter] uses a modulo to repeat the cycle.",
+      "Label": "We create a new clear color for our render target ",
+      "ParentSectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 2698.2234,
+        "Y": 83.77197
+      },
+      "Size": {
+        "X": 759.89307,
+        "Y": 250.1322
+      }
+    },
+    {
+      "Id": "c160e623-08f7-4ba0-b9ee-701fa728eec6",
+      "Label": "Use an integer count to pick a string from a list...",
+      "ParentSectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 2703.3655,
+        "Y": 555.6715
+      },
+      "Size": {
+        "X": 754.751,
+        "Y": 212.0
+      }
+    },
+    {
+      "Id": "c6d0cf73-962f-4e66-ade9-60fb8e72f0d4",
+      "Label": "* These are automatically connected to time.",
+      "ParentSectionId": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Color": {
+        "X": 0.4627451,
+        "Y": 0.4627451,
+        "Z": 0.4627451,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 224.96747,
+        "Y": 1207.2716
+      },
+      "Size": {
+        "X": 891.7702,
+        "Y": 114.04358
+      }
+    },
+    {
+      "Id": "d0729712-35f1-4955-81db-6c74338387da",
+      "Label": "Here is a more elaborate example of how to use an animation event...",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 2489.9568,
+        "Y": 36.204468
+      },
+      "Size": {
+        "X": 1761.1332,
+        "Y": 1072.5112
+      }
+    },
+    {
+      "Id": "d1a48210-aa37-4a47-bc5b-ecb4974738b2",
+      "Title": "(even if you didn't love it in school).\nUnderstanding these 3 functions will be a game-changer for your work.",
+      "Label": "Math is your friend ",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": -407.5071,
+        "Y": 219.70587
+      },
+      "Size": {
+        "X": 601.00867,
+        "Y": 236.59857
+      }
+    },
+    {
+      "Id": "d5214db2-60b4-42b3-9a43-3297dd325454",
+      "Title": "You can adjust the steps by dragging with CTRL.\nCheck out the modes. It's very flexible.\n",
+      "Label": "[SequenceAnim] generates repetitive patterns.",
+      "ParentSectionId": "5f9df0dd-39ec-49e9-894b-e820413fdb70",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 225.75876,
+        "Y": 519.42236
+      },
+      "Size": {
+        "X": 689.5497,
+        "Y": 170.93835
+      }
+    },
+    {
+      "Id": "e068acab-3f1f-4c4a-936a-2d5a631b18d1",
+      "Title": "It's probably easier to check out one of the tutorial videos for that.\n\nHere's a short example of what you could do with that.\nPress play to activate the soundtrack.",
+      "Label": "Reactions to audio input or the current project soundtrack.",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 1278.3555,
+        "Y": 32.496338
+      },
+      "Size": {
+        "X": 599.02594,
+        "Y": 335.9624
+      }
+    },
+    {
+      "Id": "e297379b-e86e-465d-9470-b7744aaf4b80",
+      "Title": "to create a bouncy font size.",
+      "Label": "Combine two [TriggerAnimation] with [Remap] ",
+      "ParentSectionId": "d0729712-35f1-4955-81db-6c74338387da",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 2700.1516,
+        "Y": 333.90417
+      },
+      "Size": {
+        "X": 759.208,
+        "Y": 221.76733
+      }
+    },
+    {
+      "Id": "ed0d2b3a-8791-4b08-a04b-408338187908",
+      "Title": "in the Time Control Bar, you can toggle between Dopesheet and Curve mode.\nDragging keyframes while holding the Shift key toggles\nsnapping.",
+      "Label": "Click on \"DopeView\" / \"CurveEditor\"",
+      "ParentSectionId": "10deadb1-757b-4c5a-a798-7184a5868feb",
+      "Color": {
+        "X": 0.6,
+        "Y": 0.6,
+        "Z": 0.6,
+        "W": 1.0
+      },
+      "Position": {
+        "X": 1898.979,
+        "Y": 249.09521
+      },
+      "Size": {
+        "X": 543.9248,
+        "Y": 117.68942
+      }
+    }
+  ],
+  "Settings": {
+    "RenderExport": {
+  "TimeReference": "Bars",
+  "StartInBars": 0.0,
+  "EndInBars": 8.0,
+  "FrameRate": 60.0,
+  "OverrideMotionBlurSamples": -1,
+  "RenderMode": "Video",
+  "VideoCodec": "H264",
+  "Bitrate": 25000000,
+  "AutoIncrementVersionNumber": true,
+  "CreateSubFolder": true,
+  "AutoIncrementSubFolder": true,
+  "ExportAudio": true,
+  "FileFormat": "Png",
+  "TimeRange": "Custom",
+  "ContinuousClock": "Realtime",
+  "ContinuousFrameRate": "FixedFps",
+  "ResolutionFactor": 1.0,
+  "VideoFilePath": "./Render/render-v01.mp4",
+  "SequenceFilePath": "./ImageSequence/",
+  "SequenceFileName": "v01",
+  "SequencePrefix": "render"
+},
+    "Timeline": {
+  "ScaleX": 80.0,
+  "ScrollX": -5.79375,
+  "Mode": "DopeView",
+  "TimelineHeight": -1,
+  "InlineDataClipEditEnabled": false,
+  "DetailsAreaHeight": 200.0,
+  "InlineDataClipStripHeight": null
+}
+  }
+}

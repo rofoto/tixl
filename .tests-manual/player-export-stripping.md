@@ -18,8 +18,8 @@ the optional libraries those operators declare, and no foreign-platform runtimes
 ## Step: Build the test graph
 
 **Action:**
-Create a new symbol `StripTest` with a `Texture2D` output. Inside, connect a `[Blob]` to the output.
-Add a second, **unconnected** `[VideoDeviceInput]` (webcam) operator next to it and an unconnected `[AudioClip]`
+Create a new symbol `StripTest`. Inside, connect a `[Blob]` to a `[SendToOutput]`.
+Add a second, **unconnected** `[CameraCalibrator]` operator next to it and an unconnected `[AudioClip]`
 with `AutoPlay` on and a short audio file assigned.
 
 **Expected:**
@@ -28,7 +28,7 @@ with `AutoPlay` on and a short audio file assigned.
 ## Step: Export with stripping (default)
 
 **Action:**
-Open `Project Settings` → `Executable` and confirm `Strip Unused Operators` is checked. Select `StripTest` and
+Open `Composition Settings` → `Executable` and confirm `Strip Unused Operators` is checked. Select `StripTest` and
 run `Export as Executable`. Open the editor's Console window and filter for `Export`.
 
 **Expected:**
@@ -44,7 +44,7 @@ Open the export folder `<project>/Export/StripTest/`.
 **Expected:**
 - `Operators/Lib/runtimes/` contains only `win-x64` (and possibly `win`); no `linux-*`, `osx-*`, `win-x86` folders.
 - `Operators/Lib/runtimes/win-x64/native/OpenCvSharpExtern.dll` is absent.
-- `Operators/<project>/Symbols/StripTest.t3` lists two children (`Blob` and `AudioClip`); the webcam op is gone.
+- `Operators/<project>/Symbols/StripTest.t3` lists two children (`Blob` and `AudioClip`); the calibrator op is gone.
 - `Operators/Lib/Symbols/` only contains the `.t3` files of operators used by `[Blob]` and `[AudioClip]`
   (dozens, not hundreds).
 
@@ -60,10 +60,10 @@ Double-click `Player.exe`, press `Start`.
 ## Step: Stripping can be disabled
 
 **Action:**
-Uncheck `Strip Unused Operators` in `Project Settings` → `Executable` and export again.
+Uncheck `Strip Unused Operators` in `Composition Settings` → `Executable` and export again.
 
 **Expected:**
 - `Operators/<project>/Symbols/StripTest.t3` lists all three children again and
-  `Operators/Lib/runtimes/win-x64/native/OpenCvSharpExtern.dll` is present (the webcam op is shipped, so its
+  `Operators/Lib/runtimes/win-x64/native/OpenCvSharpExtern.dll` is present (the calibrator op is shipped, so its
   dependency is kept). Foreign-platform `runtimes/` folders stay excluded either way.
 - The export still runs.

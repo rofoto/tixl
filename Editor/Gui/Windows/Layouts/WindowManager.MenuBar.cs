@@ -12,29 +12,17 @@ internal static partial class WindowManager
     {
         foreach (var window in _windows)
         {
-            // These windows live in other menus (TiXL / Help) and shouldn't be re-listed here.
+            // These windows live in other menus (TiXL / Help / Help > Development Tools) and shouldn't be re-listed here.
             if (window == SettingsWindow
-                || window == ProjectSettingsWindow
+                || window == CompositionSettingsWindow
                 || window == GuidedFeatureTestsWindow
+                || window == BenchmarkWindow
+                || window == IconViewerWindow
                 || window == WelcomeWindow
                 || window == HelpWindow)
                 continue;
 
             window.DrawMenuItemToggle();
-        }
-
-        CustomComponents.SeparatorLine();
-        {
-            var screens = EditorUi.Instance.AllScreens;
-
-            if (CustomComponents.DrawMenuItem("Output Window".GetHashCode(), Icon.None, "Output Window", isChecked: ShowSecondaryRenderWindow,
-                                              reserveIconColumn: false,
-                                              state: ShowSecondaryRenderWindow ? CustomComponents.ButtonStates.Emphasized : CustomComponents.ButtonStates.Default))
-            {
-                ShowSecondaryRenderWindow = !ShowSecondaryRenderWindow;
-                ProgramWindows.UpdateViewerWindowState();
-            }
-
         }
 
         CustomComponents.SeparatorLine();

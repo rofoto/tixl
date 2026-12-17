@@ -2,6 +2,7 @@
 
 using T3.Core.Resource.Assets;
 using T3.Editor.Gui.Styling;
+using T3.IoServices.Midi;
 
 namespace T3.Editor.Gui.Windows.AssetLib;
 
@@ -18,6 +19,7 @@ internal static class AssetHandling
                                              FileExtensionRegistry.GetUniqueId("tga"),
                                              FileExtensionRegistry.GetUniqueId("dds"),
                                              FileExtensionRegistry.GetUniqueId("tiff"),
+                                             FileExtensionRegistry.GetUniqueId("hdr"),
                                          ])
                                          {
                                              PrimaryOperators = [new Guid("0b3436db-e283-436e-ba85-2f3a1de76a9d")], // Load Image
@@ -82,9 +84,7 @@ internal static class AssetHandling
                                        IconId = (uint)Icon.FileVideo,
                                        Subfolders = ["videos", "video", "media"],
                                    });
-        // Audio plays through BASS (not FFmpeg): wav/mp3/ogg/aiff natively, flac via the bundled
-        // bassflac plugin, aac/m4a/wma through the Media Foundation fallback on Windows.
-        // Opus stays out — it would need the bassopus plugin, which isn't shipped.
+        // What the native audio engine decodes itself; audio doesn't go through FFmpeg.
         AssetType.RegisterType(new AssetType("Audio", [
                                        FileExtensionRegistry.GetUniqueId("wav"),
                                        FileExtensionRegistry.GetUniqueId("mp3"),
@@ -92,9 +92,6 @@ internal static class AssetHandling
                                        FileExtensionRegistry.GetUniqueId("flac"),
                                        FileExtensionRegistry.GetUniqueId("aiff"),
                                        FileExtensionRegistry.GetUniqueId("aif"),
-                                       FileExtensionRegistry.GetUniqueId("m4a"),
-                                       FileExtensionRegistry.GetUniqueId("aac"),
-                                       FileExtensionRegistry.GetUniqueId("wma"),
                                    ])
                                    {
                                        PrimaryOperators = [new Guid("65e95f77-4743-437f-ab31-f34b831d28d7")], // PlayAudioSample (graph)
@@ -187,7 +184,7 @@ internal static class AssetHandling
                                    {
                                        PrimaryOperators =
                                            [
-                                               new Guid("e2b7f4a1-3c69-4d58-8a1e-9f6c0d2b5e37"), // TextToCurves
+                                               new Guid("e2b7f4a1-3c69-4d58-8a1e-9f6c0d2b5e37"), // StringToCurves
                                            ],
                                        Color = UiColors.ColorForCpuGeometry,
                                        IconId = (uint)Icon.FileT3Font,

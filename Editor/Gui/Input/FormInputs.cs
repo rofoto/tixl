@@ -1,5 +1,8 @@
 #nullable enable
+using System.IO;
 using ImGuiNET;
+using T3.Core.SystemUi;
+using T3.Core.Utils;
 using T3.Editor.Gui.Interaction;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.Styling.Markdown;
@@ -142,7 +145,7 @@ internal static class FormInputs
 
     // Number fields fill the row on narrow panels but cap here so they don't stretch across a wide settings
     // panel; the value-range indicator stays readable and float/int rows line up. (Unscaled px.)
-    private const float MaxNumberInputWidth = 280f;
+    internal const float MaxNumberInputWidth = 280f;
 
     public static bool AddFloat(string label,
         ref float value,
@@ -353,6 +356,34 @@ internal static class FormInputs
         Func<T, string> getDisplayTextFunc,
         string? tooltip = null)
     {
+        return DrawDropdown(ref selectedValue, values, label, getDisplayTextFunc, tooltip, default!, false);
+    }
+
+    /// <summary>
+    /// Like the overload without a default, but the closed dropdown is muted while it holds
+    /// <paramref name="defaultValue"/> and offers a revert button otherwise, like the number inputs.
+    /// </summary>
+    public static bool AddDropdown<T>(ref T selectedValue,
+        IEnumerable<T> values,
+        string label,
+        Func<T, string> getDisplayTextFunc,
+        string? tooltip,
+        T defaultValue)
+    {
+        return DrawDropdown(ref selectedValue, values, label, getDisplayTextFunc, tooltip, defaultValue, true);
+    }
+
+    private static bool DrawDropdown<T>(ref T selectedValue,
+        IEnumerable<T> values,
+        string label,
+        Func<T, string> getDisplayTextFunc,
+        string? tooltip,
+        T defaultValue,
+        bool hasDefault)
+    {
+        var equalityComparer = EqualityComparer<T>.Default;
+        var isDefault = hasDefault && equalityComparer.Equals(selectedValue, defaultValue);
+
         DrawInputLabel(label);
 
         const string imguiLabelFmt = "##Select{0}{1}";
@@ -365,20 +396,24 @@ internal static class FormInputs
 
         // Constrain to the standard input column (reserving room for the tooltip icon) like the other inputs —
         // otherwise the combo spans the whole content region and overflows narrow panels.
-        var inputSize = GetAvailableInputSize(tooltip, false, true);
+        var inputSize = GetAvailableInputSize(tooltip, hasDefault, true);
         ImGui.SetNextItemWidth(inputSize.X);
 
+        // Styled like the enum dropdown. The text color only covers the closed preview, not the opened list.
+        ImGui.PushStyleColor(ImGuiCol.FrameBg, UiColors.BackgroundButton.Rgba);
+        ImGui.PushStyleColor(ImGuiCol.Text, isDefault ? UiColors.TextMuted.Rgba : UiColors.ForegroundFull.Rgba);
+        ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 5);
+        var isOpen = ImGui.BeginCombo(imguiLabel, previewLabel, ImGuiComboFlags.HeightLarge);
+        ImGui.PopStyleColor();
+
         var modified = false;
-        if (ImGui.BeginCombo(imguiLabel,
-                previewLabel,
-                ImGuiComboFlags.HeightLarge))
+        if (isOpen)
         {
             foreach (var value in values)
             {
                 if (value == null)
                     continue;
 
-                var equalityComparer = EqualityComparer<T>.Default;
                 var isSelected = equalityComparer.Equals(value, selectedValue);
                 // if (!ImGui.Selectable($"{value}", isSelected, ImGuiSelectableFlags.NoAutoClosePopups))
                 //     continue;
@@ -394,322 +429,205 @@ internal static class FormInputs
             ImGui.EndCombo();
         }
 
+        ImGui.PopStyleVar();
+        ImGui.PopStyleColor();
+
         AppendTooltip(tooltip);
-        return modified;
-    }
-
-    private static readonly Dictionary<string, string> _listBoxAddInputs = new();
-
-    // Dragging state for reorder: persistent across frames while mouse button is down
-    private static int _draggingIndex = -1;
-    private static bool _isDragging;
-
-    public static bool AddEditableListBox(ref string selectedValue,
-        IList<string> values,
-        string label,
-        Predicate<string>? warningPredicate,
-        String? warningText,
-        string? tooltip = null)
-    {
-        DrawInputLabel(label);
-
-        var imguiLabel = "##ListBox" + label;
-
-        // compute input size early
-        var inputSize = GetAvailableInputSize(tooltip, false, true);
-
-        // Compute box height: account for all items plus the bottom transient add-row; add 1.5 lines total so the add-row is visible
-        var lineHeight = ImGui.GetTextLineHeightWithSpacing();
-        var listBoxHeight = MathF.Min(300, (values.Count + 2.5f) * lineHeight);
-        var size = inputSize with {Y = listBoxHeight};
-
-        var modified = false;
-        if (ImGui.BeginListBox(imguiLabel, size))
+        if (AppendResetButton(hasDefault && !isDefault, label))
         {
-            try
-            {
-                // Remember the list content start Y so we can compute item indices based on mouse Y while dragging
-                var listStartY = ImGui.GetCursorScreenPos().Y;
-                // Top: existing items
-                for (var i = 0; i < values.Count; i++)
-                {
-                    ImGui.PushID(i);
-                    ImGui.AlignTextToFramePadding();
-
-                    // Drag handle
-                    ImGui.Button($"{i}.");
-                    // start drag if user presses the handle
-                    if (ImGui.IsItemActive() && !_isDragging && ImGui.IsMouseDown(0))
-                    {
-                        _isDragging = true;
-                        _draggingIndex = i;
-                    }
-
-                    // continue drag while mouse down
-                    if (_isDragging && ImGui.IsMouseDown(0) && _draggingIndex >= 0)
-                    {
-                        var mouseY = ImGui.GetMousePos().Y;
-                        var targetIndex = (int) ((mouseY - listStartY) / lineHeight);
-                        targetIndex = Math.Clamp(targetIndex, 0, values.Count - 1);
-                        if (targetIndex != _draggingIndex)
-                        {
-                            (values[targetIndex], values[_draggingIndex]) =
-                                (values[_draggingIndex], values[targetIndex]);
-                            modified = true;
-                            _draggingIndex = targetIndex;
-                        }
-                    }
-
-                    // stop dragging when mouse released
-                    if (_isDragging && !ImGui.IsMouseDown(0))
-                    {
-                        _isDragging = false;
-                        _draggingIndex = -1;
-                    }
-
-                    ImGui.SameLine(30 * T3Ui.UiScaleFactor);
-
-                    var value = values[i];
-
-                    // warning icon on the left
-                    var hasWarning = warningPredicate != null && !warningPredicate(value);
-                    if (hasWarning)
-                    {
-                        AddIcon(Icon.Warning);
-                        // TextWrapped inside a raw auto-sizing tooltip wraps at zero width (one character
-                        // per line) — the styled helper sets a proper wrap position.
-                        CustomComponents.TooltipForLastItem(warningText ?? "This entry may cause issues.");
-
-                        ImGui.SameLine();
-                    }
-
-                    // compute reserve space for two small buttons
-                    var style = ImGui.GetStyle();
-                    var padX = style.FramePadding.X * 2;
-                    var wX = ImGui.CalcTextSize("×").X + padX;
-                    var wPlus = ImGui.CalcTextSize("+").X + padX;
-                    var buttonSpacing = style.ItemSpacing.X;
-                    var reservedRight = wX + wPlus + buttonSpacing;
-
-                    // set width for input so buttons fit on same line
-                    var regionAvail = ImGui.GetContentRegionAvail().X;
-                    ImGui.SetNextItemWidth(MathF.Max(20, regionAvail - reservedRight));
-
-                    var temp = value;
-                    if (ImGui.InputText("##item" + i + imguiLabel, ref temp, 1024u))
-                    {
-                        values[i] = temp;
-                        modified = true;
-                        if (selectedValue == value)
-                            selectedValue = temp;
-                    }
-
-                    // draw delete/insert on same line, right after the input
-                    ImGui.SameLine();
-                    if (ImGui.Button("×"))
-                    {
-                        if (selectedValue == value)
-                            selectedValue = string.Empty;
-
-                        values.RemoveAt(i);
-                        modified = true;
-                        ImGui.PopID();
-                        i--;
-                        continue;
-                    }
-
-                    ImGui.SameLine();
-                    if (ImGui.Button("+"))
-                    {
-                        values.Insert(i, value);
-                        modified = true;
-                        i++; // skip the inserted duplicate
-                    }
-
-                    ImGui.PopID();
-                }
-
-                // Bottom: add new item input
-                ImGui.Separator();
-                ImGui.PushID("add" + imguiLabel);
-                if (!_listBoxAddInputs.TryGetValue(imguiLabel, out var addInput))
-                    addInput = string.Empty;
-
-                // Shift cursor horizontally to match the per-item input left offset (drag-handle width)
-                ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 30 * T3Ui.UiScaleFactor);
-
-                // Compute reserved right width same as per-item (X + + spacing) so plus aligns exactly
-                var styleBottom = ImGui.GetStyle();
-                var padXBottom = styleBottom.FramePadding.X * 2;
-                var wXBottom = ImGui.CalcTextSize("×").X + padXBottom;
-                var wPlusBottom = ImGui.CalcTextSize("+").X + padXBottom;
-                var buttonSpacingBottom = styleBottom.ItemSpacing.X;
-                var reservedRightSame = wXBottom + wPlusBottom + buttonSpacingBottom;
-
-                var regionAvailBottom = ImGui.GetContentRegionAvail().X;
-                ImGui.SetNextItemWidth(MathF.Max(20, regionAvailBottom - reservedRightSame));
-
-                if (ImGui.InputText("##add" + imguiLabel, ref addInput, 1024u))
-                {
-                    _listBoxAddInputs[imguiLabel] = addInput;
-                }
-
-                ImGui.SameLine();
-                if (ImGui.Button("+"))
-                {
-                    var trimmed = (addInput ?? string.Empty).Trim();
-                    if (!string.IsNullOrEmpty(trimmed))
-                    {
-                        values.Add(trimmed);
-                        selectedValue = trimmed;
-                        _listBoxAddInputs[imguiLabel] = string.Empty;
-                        modified = true;
-                    }
-                }
-
-                ImGui.PopID();
-            }
-            finally
-            {
-                ImGui.EndListBox();
-            }
-        }
-
-        AppendTooltip(tooltip);
-        return modified;
-    }
-
-    public static bool AddSegmentedButtonWithLabel<T>(ref T selectedValue, string label, float columnWidth = 0, string? tooltip = null)
-        where T : struct, Enum
-    {
-        DrawInputLabel(label);
-        var modified = SegmentedButton(ref selectedValue, columnWidth);
-        AppendTooltip(tooltip);
-        return modified;
-    }
-
-    public static bool SegmentedButton<T>(ref T selectedValue, float columnWidth = 0, Func<T, bool>? isItemDisabled = null)
-        where T : struct, Enum
-    {
-        if (columnWidth <= 0)
-            return SegmentedButtonPill(ref selectedValue, isItemDisabled);
-
-        // Fixed-width vertical mode (category selectors) keeps the simple per-button look.
-        var modified = false;
-        var selectedValueString = selectedValue.ToString();
-        foreach (var value in Enum.GetValues<T>())
-        {
-            var name = CustomComponents.HumanReadablePascalCase(Enum.GetName(value));
-            var isSelected = selectedValueString == value.ToString();
-            if (DrawSelectButton(name, isSelected, columnWidth))
-            {
-                modified = true;
-                selectedValue = value;
-            }
+            selectedValue = defaultValue;
+            modified = true;
         }
 
         return modified;
     }
 
     /// <summary>
-    /// Horizontal segmented control drawn as one rounded track with the active option floating inside it.
-    /// Custom draw-list rendering (rather than per-option ImGui.Button) so the track and the active pill
-    /// share corners and the active label can use a heavier font.
+    /// Full-width list of folders. Rows are reordered by dragging their grip, can be opened in Explorer
+    /// or removed, and "Add..." appends a folder from the system picker. Missing folders are flagged.
     /// </summary>
-    private static bool SegmentedButtonPill<T>(ref T selectedValue, Func<T, bool>? isItemDisabled = null) where T : struct, Enum
+    public static bool AddFolderList(string label, IList<string> folders, string? tooltip = null)
     {
         var scale = T3Ui.UiScaleFactor;
-        var h = ImGui.GetFrameHeight();
-        var segPadding = 14 * scale;
-        var rounding = 4 * scale;
-        var inset = 2 * scale;
+        var rowHeight = ListRowHeight;
+        var gripWidth = ListRowGripWidth;
+        var drawList = ImGui.GetWindowDrawList();
 
-        var values = Enum.GetValues<T>();
-        var selectedString = selectedValue.ToString();
-        var dl = ImGui.GetWindowDrawList();
-        var start = ImGui.GetCursorScreenPos();
-
-        var total = 0f;
-        foreach (var value in values)
-        {
-            var name = CustomComponents.HumanReadablePascalCase(Enum.GetName(value));
-            total += ImGui.CalcTextSize(name).X + segPadding * 2;
-        }
-
-        dl.AddRectFilled(start, start + new Vector2(total, h), UiColors.BackgroundInputField, rounding);
-
-        // Scope ids by enum type so two unrelated segmented controls in the same window don't collide.
-        ImGui.PushID(typeof(T).Name);
+        ImGui.PushID(label);
+        DrawFolderListHeader(label, tooltip);
 
         var modified = false;
-        var isFirst = true;
-        var x = start.X;
-        foreach (var value in values)
+        var removeIndex = -1;
+        var moveFromIndex = -1;
+        var moveToIndex = -1;
+
+        for (var index = 0; index < folders.Count; index++)
         {
-            var name = CustomComponents.HumanReadablePascalCase(Enum.GetName(value));
-            var segWidth = ImGui.CalcTextSize(name).X + segPadding * 2;
-            var isSelected = selectedString == value.ToString();
-            var isDisabled = isItemDisabled?.Invoke(value) ?? false;
+            var folder = folders[index];
+            // Keyed by path, not index, so the active grip stays with its row while the list reorders.
+            ImGui.PushID(folder);
 
-            if (!isFirst)
-                ImGui.SameLine(0, 0);
+            var rowMin = ImGui.GetCursorScreenPos().Floor();
+            var rowWidth = ImGui.GetContentRegionAvail().X;
+            var rowMax = rowMin + new Vector2(rowWidth, rowHeight).Floor();
 
-            // Disabled options still reserve their slot but ignore clicks and don't highlight on hover.
-            if (ImGui.InvisibleButton(name, new Vector2(segWidth, h)) && !isDisabled)
-            {
-                selectedValue = value;
-                modified = true;
-            }
+            var isDragging = DrawRowDragGrip(index, folders.Count, rowHeight, ref moveFromIndex, ref moveToIndex);
+            DrawListRowBackground(drawList, rowMin, rowMax, isDragging, drawGrip: true);
 
-            var isHovered = !isDisabled && ImGui.IsItemHovered();
+            // Path text, clipped before the two tool icons
+            var buttonSize = new Vector2(rowHeight);
+            ImGui.SameLine(0, 0);
+            var textWidth = MathF.Max(1, rowWidth - gripWidth - 2 * buttonSize.X);
+            ImGui.InvisibleButton("##path", new Vector2(textWidth, rowHeight));
+            var exists = Directory.Exists(folder);
+            var textMin = ImGui.GetItemRectMin();
+            var textMax = ImGui.GetItemRectMax();
+            var textPos = new Vector2(textMin.X, textMin.Y + (rowHeight - ImGui.GetTextLineHeight()) / 2).Floor();
+            drawList.PushClipRect(textMin, textMax, true);
+            drawList.AddText(textPos, exists ? UiColors.Text : UiColors.StatusWarning, folder);
+            drawList.PopClipRect();
+            if (ImGui.IsItemHovered())
+                CustomComponents.TooltipForLastItem(exists ? folder : "Folder does not exist", exists ? null : folder);
 
-            var segMin = new Vector2(x, start.Y);
-            if (isSelected)
-            {
-                dl.AddRectFilled(segMin + new Vector2(inset, inset),
-                                 segMin + new Vector2(segWidth - inset, h - inset),
-                                 UiColors.BackgroundButton, rounding);
-            }
-            else if (isHovered)
-            {
-                dl.AddRectFilled(segMin + new Vector2(inset, inset),
-                                 segMin + new Vector2(segWidth - inset, h - inset),
-                                 UiColors.BackgroundButton.Fade(0.4f), rounding);
-            }
+            ImGui.SameLine(0, 0);
+            if (CustomComponents.IconButton(Icon.Folder, buttonSize, exists ? CustomComponents.ButtonStates.Default : CustomComponents.ButtonStates.Disabled) && exists)
+                CoreUi.Instance.OpenWithDefaultApplication(folder);
 
-            var font = isSelected ? Fonts.FontBold : Fonts.FontNormal;
-            var textColor = isDisabled
-                                ? UiColors.TextMuted.Fade(0.4f)
-                                : isSelected
-                                    ? UiColors.ForegroundFull
-                                    : (isHovered ? UiColors.Text : UiColors.TextMuted);
-            ImGui.PushFont(font);
-            var textSize = ImGui.CalcTextSize(name);
-            var textPos = new Vector2(segMin.X + (segWidth - textSize.X) * 0.5f, segMin.Y + (h - textSize.Y) * 0.5f);
-            dl.AddText(textPos, ImGui.GetColorU32(textColor.Rgba), name);
-            ImGui.PopFont();
+            CustomComponents.TooltipForLastItem("Open in Explorer");
 
-            x += segWidth;
-            isFirst = false;
+            ImGui.SameLine(0, 0);
+            if (CustomComponents.AttentionIconButton(Icon.Close, buttonSize))
+                removeIndex = index;
+
+            CustomComponents.TooltipForLastItem("Remove from list");
+
+            ImGui.PopID();
         }
 
+        // List changes are applied after drawing so every row of this frame keeps a stable index.
+        if (moveFromIndex >= 0)
+        {
+            (folders[moveFromIndex], folders[moveToIndex]) = (folders[moveToIndex], folders[moveFromIndex]);
+            modified = true;
+        }
+        else if (removeIndex >= 0)
+        {
+            folders.RemoveAt(removeIndex);
+            modified = true;
+        }
+
+        AddVerticalSpace(2);
+        if (CustomComponents.DrawCtaButton("Add...", Icon.None, CustomComponents.ButtonStates.Emphasized))
+        {
+            var pickedFolder = FileOperations.TryPickAbsoluteFolder();
+            if (!string.IsNullOrEmpty(pickedFolder) && !ContainsFolder(folders, pickedFolder))
+            {
+                folders.Add(pickedFolder);
+                modified = true;
+            }
+        }
+
+        CustomComponents.TooltipForLastItem("Choose a folder to add to the list.");
         ImGui.PopID();
         return modified;
     }
 
-    private static bool DrawSelectButton(string name, bool isSelected, float width = 0)
-    {
-        ImGui.PushStyleColor(ImGuiCol.Button,
-            isSelected ? UiColors.BackgroundActive.Fade(0.7f).Rgba : UiColors.BackgroundButton.Rgba);
-        ImGui.PushStyleColor(ImGuiCol.ButtonHovered,
-            isSelected ? UiColors.BackgroundActive.Rgba : UiColors.BackgroundButton.Fade(0.7f).Rgba);
-        ImGui.PushStyleColor(ImGuiCol.Text, UiColors.Text.Rgba);
-        ImGui.PushStyleColor(ImGuiCol.ButtonActive,
-            isSelected ? UiColors.BackgroundActive.Fade(0.7f).Rgba : UiColors.BackgroundButton.Fade(0.7f).Rgba);
+    /// <summary>Height of a row in reorderable settings lists, in scaled pixels.</summary>
+    public static float ListRowHeight => MathF.Round(FolderRowHeight * T3Ui.UiScaleFactor);
 
-        var clicked = ImGui.Button(name, new Vector2(width, 0));
-        ImGui.PopStyleColor(4);
-        return clicked;
+    /// <summary>Width of the drag grip at the start of a reorderable row, in scaled pixels.</summary>
+    public static float ListRowGripWidth => Icons.FontSize + 8 * T3Ui.UiScaleFactor;
+
+    /// <summary>
+    /// The invisible grip at the start of a reorderable row. Dragging it past half a row requests a swap
+    /// with the neighbour through <paramref name="moveFromIndex"/> / <paramref name="moveToIndex"/>, which the
+    /// caller applies after drawing all rows. Returns true while the grip is dragged.
+    /// </summary>
+    public static bool DrawRowDragGrip(int index, int rowCount, float rowHeight, ref int moveFromIndex, ref int moveToIndex)
+    {
+        ImGui.InvisibleButton("##grip", new Vector2(ListRowGripWidth, rowHeight));
+        var isDragging = ImGui.IsItemActive();
+        if (ImGui.IsItemHovered() || isDragging)
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeNS);
+
+        if (!isDragging)
+            return false;
+
+        var rowStride = rowHeight + ImGui.GetStyle().ItemSpacing.Y;
+        var dragY = ImGui.GetMouseDragDelta(ImGuiMouseButton.Left).Y;
+        if (dragY < -rowStride * 0.5f && index > 0)
+        {
+            moveFromIndex = index;
+            moveToIndex = index - 1;
+            ImGui.ResetMouseDragDelta(ImGuiMouseButton.Left);
+        }
+        else if (dragY > rowStride * 0.5f && index < rowCount - 1)
+        {
+            moveFromIndex = index;
+            moveToIndex = index + 1;
+            ImGui.ResetMouseDragDelta(ImGuiMouseButton.Left);
+        }
+
+        return true;
+    }
+
+    /// <summary>Rounded row background for reorderable lists, with the grip icon when the row can be dragged.</summary>
+    public static void DrawListRowBackground(ImDrawListPtr drawList, Vector2 rowMin, Vector2 rowMax, bool isDragging, bool drawGrip)
+    {
+        var scale = T3Ui.UiScaleFactor;
+        var backgroundColor = isDragging ? UiColors.BackgroundActive.Fade(0.4f) : UiColors.BackgroundButton;
+        drawList.AddRectFilled(rowMin, rowMax, backgroundColor, 4 * scale);
+
+        if (!drawGrip)
+            return;
+
+        var rowHeight = rowMax.Y - rowMin.Y;
+        var gripColor = isDragging ? UiColors.Text : UiColors.TextMuted.Fade(0.5f);
+        var gripPos = new Vector2(rowMin.X + 4 * scale, rowMin.Y + (rowHeight - Icons.FontSize) / 2).Floor();
+        Icons.DrawIconAtScreenPosition(Icon.DragIndicator, gripPos, drawList, gripColor);
+    }
+
+    private static void DrawFolderListHeader(string label, string? tooltip)
+    {
+        ImGui.PushStyleColor(ImGuiCol.Text, UiColors.TextMuted.Rgba);
+        ImGui.PushFont(Fonts.FontBold);
+        AddVerticalSpace(15);
+        ImGui.TextUnformatted(label);
+        ImGui.PopFont();
+        ImGui.PopStyleColor();
+
+        if (!string.IsNullOrEmpty(tooltip))
+        {
+            ImGui.SameLine();
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + ImGui.GetContentRegionAvail().X - Icons.FontSize);
+            DrawHelpMarker(tooltip);
+        }
+
+        AddVerticalSpace(2);
+    }
+
+    private static bool ContainsFolder(IList<string> folders, string folder)
+    {
+        var normalized = Path.TrimEndingDirectorySeparator(folder);
+        foreach (var existing in folders)
+        {
+            if (string.Equals(Path.TrimEndingDirectorySeparator(existing), normalized, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private const float FolderRowHeight = 26;
+
+    /// <param name="isItemDisabled">Segments that only show a state and can't be picked.</param>
+    public static bool AddSegmentedButtonWithLabel<T>(ref T selectedValue, string label, string? tooltip = null, Func<T, bool>? isItemDisabled = null)
+        where T : struct, Enum
+    {
+        DrawInputLabel(label);
+        var modified = CustomComponents.SegmentedButton(ref selectedValue, isItemDisabled);
+        AppendTooltip(tooltip);
+        return modified;
     }
 
     private const string NoDefaultString = "_";
@@ -766,7 +684,7 @@ internal static class FormInputs
             var drawList = ImGui.GetWindowDrawList();
             var minPos = ImGui.GetItemRectMin();
             var maxPos = ImGui.GetItemRectMax();
-            drawList.PushClipRect(minPos, maxPos);
+            drawList.PushClipRect(minPos, maxPos, true);
             drawList.AddText(minPos + new Vector2(8, 3) * T3Ui.UiScaleFactor, UiColors.ForegroundFull.Fade(0.25f),
                 placeHolder);
             drawList.PopClipRect();
@@ -846,7 +764,7 @@ internal static class FormInputs
             var drawList = ImGui.GetWindowDrawList();
             var minPos = ImGui.GetItemRectMin();
             var maxPos = ImGui.GetItemRectMax();
-            drawList.PushClipRect(minPos, maxPos);
+            drawList.PushClipRect(minPos, maxPos, true);
             drawList.AddText(minPos + new Vector2(8, 3) * T3Ui.UiScaleFactor, UiColors.ForegroundFull.Fade(0.25f),
                 placeHolder);
             drawList.PopClipRect();
@@ -900,7 +818,7 @@ internal static class FormInputs
             var drawList = ImGui.GetWindowDrawList();
             var minPos = ImGui.GetItemRectMin();
             var maxPos = ImGui.GetItemRectMax();
-            drawList.PushClipRect(minPos, maxPos);
+            drawList.PushClipRect(minPos, maxPos, true);
             drawList.AddText(minPos + new Vector2(8, 3), UiColors.ForegroundFull.Fade(0.25f), placeHolder);
             drawList.PopClipRect();
         }
@@ -919,10 +837,12 @@ internal static class FormInputs
         return modified;
     }
 
+    /// <param name="isFlushLeft">Starts at the left edge like a section header, for a checkbox that switches a whole section.</param>
     public static bool AddCheckBox(string label,
         ref bool value,
         string? tooltip = null,
-        bool? defaultValue = null)
+        bool? defaultValue = null,
+        bool isFlushLeft = false)
     {
         var hasDefault = defaultValue != null;
         var isDefault = defaultValue != null && value == (bool) defaultValue;
@@ -932,7 +852,9 @@ internal static class FormInputs
             ImGui.PushStyleVar(ImGuiStyleVar.Alpha, DefaultFadeAlpha * ImGui.GetStyle().Alpha);
         }
 
-        ImGui.SetCursorPosX(MathF.Max(LeftParameterPadding, 0) + 20 * T3Ui.UiScaleFactor);
+        if (!isFlushLeft)
+            ImGui.SetCursorPosX(MathF.Max(LeftParameterPadding, 0) + 20 * T3Ui.UiScaleFactor);
+
         var modified = DrawCheckbox(label, ref value);
 
         AppendTooltip(tooltip);
@@ -1078,6 +1000,13 @@ internal static class FormInputs
 
         ImGui.SameLine();
         SetCursorToParameterEdit();
+    }
+
+    /// <summary>Puts the cursor so a widget of <paramref name="width"/> ends where labels end: a control in the label column,
+    /// like a unit switch for the value beside it.</summary>
+    public static void SetCursorToLabelColumn(float width)
+    {
+        ImGui.SetCursorPosX(MathF.Max(LeftParameterPadding - width, 0) + 10);
     }
 
     public static void SetCursorToParameterEdit()
@@ -1237,7 +1166,7 @@ internal static class FormInputs
         var sizeForResetToDefault = hasReset ? toolWidth : 0;
         var sizeForTooltip = !string.IsNullOrEmpty(tooltip) ? toolWidth : 0;
 
-        var requestedWidth = fillWidth ? ImGui.GetContentRegionAvail().X * _widthRatio : 200;
+        var requestedWidth = fillWidth ? ImGui.GetContentRegionAvail().X * _widthRatio : 200 * T3Ui.UiScaleFactor;
         if (maxWidth > 0)
             requestedWidth = MathF.Min(requestedWidth, maxWidth * T3Ui.UiScaleFactor);
         var availableWidth = MathF.Min(requestedWidth, ImGui.GetContentRegionAvail().X + 20);
@@ -1260,13 +1189,24 @@ internal static class FormInputs
 
         // A small fixed gap to the input — the default item spacing reads as detached.
         ImGui.SameLine(0, 3 * T3Ui.UiScaleFactor);
+        DrawHelpMarker(tooltip);
+    }
 
+    internal static void DrawHelpMarker(string tooltip)
+    {
+        var lineTop = ImGui.GetCursorScreenPos().Y;
         ImGui.PushFont(Icons.IconFont);
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("" + (char) Icon.Help);
         ImGui.PopFont();
 
-        if (!ImGui.IsItemHovered())
+        // The icon glyphs are taller than the icon font's line height, so the text item only covers the
+        // glyph's upper part. Hit-test the whole row height instead.
+        var itemMin = ImGui.GetItemRectMin();
+        var itemMax = ImGui.GetItemRectMax();
+        if (!ImGui.IsWindowHovered()
+            || !ImGui.IsMouseHoveringRect(new Vector2(itemMin.X, lineTop),
+                                          new Vector2(itemMax.X, lineTop + ImGui.GetFrameHeight())))
             return;
 
         // Tooltip — rendered as Markdown so parameter docs can use **bold**, "- " lists and [OpRef] links.

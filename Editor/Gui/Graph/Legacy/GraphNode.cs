@@ -1,6 +1,6 @@
 using System.Runtime.CompilerServices;
 using ImGuiNET;
-using SharpDX.Direct3D11;
+using T3.Graphics.Compat;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Model;
 using T3.Core.Operator;
@@ -28,6 +28,7 @@ using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.Legacy.Interaction;
 using T3.Editor.Gui.Legacy.Interaction.Connections;
 using T3.Editor.Gui.MagGraph.Interaction;
+using T3.Editor.Gui.Windows.RenderExport;
 
 namespace T3.Editor.Gui.Legacy;
 
@@ -52,6 +53,9 @@ internal sealed class GraphNode
         }
     }
         
+    /** Kept per node, so the title is only formatted again when its values change. */
+    private readonly SmartTitle.NodeTitle _nodeTitle = new();
+
     public void Draw(ImDrawListPtr drawList, float opacity, bool isSelected, SymbolUi.Child childUi, Instance instance, bool preventInteraction)
     {
         var symbolUi = instance.GetSymbolUi();
@@ -158,7 +162,7 @@ internal sealed class GraphNode
                                        backgroundColorWithHover.Fade(opacity));
 
                 // Custom ui
-                customUiResult =  instance.DrawCustomUi(drawList, _selectableScreenRect, _view);
+                customUiResult =  instance.DrawCustomUi(drawList, _usableScreenRect, _view);
 
                 // Size toggle
                 if (customUiResult == OpUi.CustomUiResult.None && _view.Scale.X > 0.7f)
@@ -266,7 +270,7 @@ internal sealed class GraphNode
                                     var firstOutput = instance.Outputs[0];
                                     IOutputUi outputUi = symbolUi.OutputUis[firstOutput.Id];
                                     _evaluationContext.Reset();
-                                    _evaluationContext.RequestedResolution = new Int2(1280 / 2, 720 / 2);
+                                    _evaluationContext.RequestedResolution = RenderProcess.ActiveOutputResolution;
                                     outputUi.DrawValue(firstOutput,
                                                        _evaluationContext,
                                                        "thumbnail",
@@ -325,7 +329,7 @@ internal sealed class GraphNode
 
                 if (!justOpenedChild)
                 {
-                    ParameterPopUp.HandleOpenParameterPopUp(childUi, instance, customUiResult, _selectableScreenRect);
+                    ParameterPopUp.HandleOpenParameterPopUp(childUi, instance, customUiResult, _selectableScreenRect, openOnLeftClick: true);
                 }
 
                 DrawPreview(drawList, opacity);
@@ -354,7 +358,7 @@ internal sealed class GraphNode
                 }
 
                 // Pinned indicator
-                if (_projectView.NodeSelection.PinnedIds.Contains(instance.SymbolChildId))
+                if (_projectView.NodeSelection.IsPinned(instance.SymbolChildId))
                 {
                     DrawIndicator(drawList, UiColors.Selection, opacity, ref indicatorCount);
                 }
@@ -391,12 +395,21 @@ internal sealed class GraphNode
                     var isRenamed = !string.IsNullOrEmpty(childUi.SymbolChild.Name);
                     var fade = MathUtils.SmootherStep(0.2f, 0.6f, _view.Scale.X);
                         
-                    drawList.AddText(font,
-                                     font.FontSize * ( useSmallFont ?  _view.Scale.X : 1) ,
-                                     _usableScreenRect.Min + LabelPos,
-                                     ColorVariations.OperatorLabel.Apply(typeColor).Fade(fade),
-                                     isRenamed ? $"\"{childUi.SymbolChild.ReadableName}\"" : childUi.SymbolChild.ReadableName);
-                        
+                    var fontSize = font.FontSize * (useSmallFont ? _view.Scale.X : 1);
+                    var labelPos = _usableScreenRect.Min + LabelPos;
+                    var labelColor = ColorVariations.OperatorLabel.Apply(typeColor).Fade(fade);
+                    var label = isRenamed ? $"\"{childUi.SymbolChild.ReadableName}\"" : childUi.SymbolChild.ReadableName;
+                    drawList.AddText(font, fontSize, labelPos, labelColor, label);
+
+                    // The smart title or loaded file name, after the name: these nodes are one line high
+                    var subtitle = _nodeTitle.GetText(symbolUi, childUi.SymbolChild, instance);
+                    if (subtitle != null)
+                    {
+                        var labelWidth = font.CalcTextSizeA(fontSize, float.MaxValue, 0, label).X;
+                        var subtitlePos = new Vector2(MathF.Round(labelPos.X + labelWidth + fontSize * 0.5f), labelPos.Y);
+                        drawList.AddText(Fonts.FontNormal, fontSize, subtitlePos, labelColor.Fade(0.6f), subtitle);
+                    }
+
                     drawList.PopClipRect();
                 }
 
@@ -912,7 +925,7 @@ internal sealed class GraphNode
         if (_previewTextureView == null)
             return;
 
-        drawList.AddImage((IntPtr)_previewTextureView, _previewArea.Min, 
+        drawList.AddImage((IntPtr)_previewTextureView.ImGuiTextureId, _previewArea.Min, 
                           _previewArea.Max,
                           Vector2.Zero,
                           Vector2.One,

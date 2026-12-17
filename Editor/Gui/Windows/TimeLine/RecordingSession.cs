@@ -16,13 +16,14 @@ using T3.Editor.UiModel.Commands.Animation;
 using T3.Editor.UiModel.Commands.Graph;
 using T3.Editor.UiModel.Helpers;
 using T3.Editor.UiModel.ProjectHandling;
+using T3.Core.Audio.Input;
 
 namespace T3.Editor.Gui.Windows.TimeLine;
 
 /// <summary>
 /// Coordinates a paired audio + IO recording session. Owns the "is something being
 /// captured right now" state, dispatches start / stop to the underlying
-/// <see cref="WasapiAudioInput"/> and <see cref="IoDataSetRecorder"/>, and spawns the
+/// <see cref="AudioInput"/> and <see cref="IoDataSetRecorder"/>, and spawns the
 /// destination clips on the timeline at start so the user sees the recording grow in
 /// real time. The whole session lands as one <see cref="MacroCommand"/> on stop so it
 /// undoes as a unit.
@@ -93,7 +94,7 @@ internal static class RecordingSession
 
         if (!captureAudio && !captureIo)
         {
-            Log.Warning("RecordingSession.Start: nothing to record — both Audio and IO are disabled in this project's recording settings.");
+            Log.Warning("RecordingSession.Start: nothing to record — both Audio and IO are disabled in this composition's recording settings.");
             return;
         }
 
@@ -111,7 +112,7 @@ internal static class RecordingSession
         {
             var addCmd = new AddSymbolChildCommand(compositionOp.Symbol, _loadDataClipSymbolId)
                              {
-                                 PosOnCanvas = FindFreeCanvasPositionForClip(compositionOp.Symbol, _loadDataClipSymbolId),
+                                 PosOnCanvas = GraphUtils.FindPositionForNewClipOp(compositionOp.GetSymbolUi(), _loadDataClipSymbolId),
                              };
             _activeMacro.AddAndExecCommand(addCmd);
             _activeDataClipChildId = addCmd.AddedChildId;
@@ -128,7 +129,7 @@ internal static class RecordingSession
             var rowForAudio = captureIo ? audioLayer : dataLayer;
             var addAudioCmd = new AddSymbolChildCommand(compositionOp.Symbol, _audioClipSymbolId)
                                   {
-                                      PosOnCanvas = FindFreeCanvasPositionForClip(compositionOp.Symbol, _audioClipSymbolId),
+                                      PosOnCanvas = GraphUtils.FindPositionForNewClipOp(compositionOp.GetSymbolUi(), _audioClipSymbolId),
                                   };
             _activeMacro.AddAndExecCommand(addAudioCmd);
             _activeAudioClipChildId = addAudioCmd.AddedChildId;
@@ -145,7 +146,7 @@ internal static class RecordingSession
         // index to 001 every session).
         var sessionIndex = RecordingPaths.NextSessionIndex(NextIndexScanDirs(compositionOp));
         if (captureAudio)
-            WasapiAudioInput.BeginRecording(sessionIndex);
+            AudioInput.BeginRecording(sessionIndex);
         if (captureIo)
             IoDataSetRecorder.BeginRecording(sessionIndex, captureMidi: captureMidi, captureOsc: captureOsc);
 
@@ -189,24 +190,29 @@ internal static class RecordingSession
             return;
         }
 
+        ExtendClipsToElapsedTime(playback);
+    }
+
+    /// <summary>
+    /// Grows both clip ops' TimeClip output data in place to the wall-clock time elapsed since
+    /// record-start. TimeRange extends in timeline bars; SourceRange extends in file time, in
+    /// whichever unit the clip declares (seconds for [AudioClip], bars for [LoadDataClip]).
+    /// Keeping the two separate lets cut / start-handle trim work correctly — see InitClipTimeClip.
+    /// </summary>
+    private static void ExtendClipsToElapsedTime(Playback playback)
+    {
         var elapsedSecs = Playback.RunTimeInSecs - _recordStartRunSecs;
         var elapsedBars = elapsedSecs * playback.Bpm / 240.0;
         var timelineEnd = (float)(_recordStartBars + elapsedBars);
-        var sourceEnd = (float)elapsedBars;
 
-        // Grow both clip ops' TimeClip output data in place. Animated dirty flag on each op's
-        // output ensures the next Update picks up the new range. TimeRange extends in
-        // timeline-bar space (startBars + elapsed); SourceRange extends in file-time-bar space
-        // (elapsed since record-start). Keeping the two separate lets cut / start-handle trim
-        // work correctly — see InitClipTimeClip.
         if (SymbolUiRegistry.TryGetSymbolUi(_compositionSymbolId, out var compositionUi))
         {
-            GrowClipTimeRange(compositionUi.Symbol, _activeDataClipChildId, timelineEnd, sourceEnd);
-            GrowClipTimeRange(compositionUi.Symbol, _activeAudioClipChildId, timelineEnd, sourceEnd);
+            GrowClipTimeRange(compositionUi.Symbol, _activeDataClipChildId, timelineEnd, elapsedSecs, playback.Bpm);
+            GrowClipTimeRange(compositionUi.Symbol, _activeAudioClipChildId, timelineEnd, elapsedSecs, playback.Bpm);
         }
     }
 
-    private static void GrowClipTimeRange(Symbol composition, Guid childId, float timelineEnd, float sourceEnd)
+    private static void GrowClipTimeRange(Symbol composition, Guid childId, float timelineEnd, double elapsedSecs, double bpm)
     {
         if (childId == Guid.Empty || !composition.Children.TryGetValue(childId, out var symbolChild))
             return;
@@ -216,7 +222,7 @@ internal static class RecordingSession
             if (output.OutputData is TimeClip tc)
             {
                 tc.TimeRange.End = timelineEnd;
-                tc.SourceRange.End = sourceEnd;
+                tc.SourceRange.End = (float)tc.SecondsToSource(elapsedSecs, bpm);
                 break;
             }
         }
@@ -232,7 +238,7 @@ internal static class RecordingSession
         // Skip EndRecording on whichever side never started — the underlying recorders
         // log a warning when called without an active session, which would otherwise spam
         // the Console every time the user records with only one source selected.
-        var audioPath = _audioCaptureActive ? WasapiAudioInput.EndRecording() : null;
+        var audioPath = _audioCaptureActive ? AudioInput.EndRecording() : null;
         var dataPath = _ioCaptureActive ? IoDataSetRecorder.EndRecording() : null;
         _audioCaptureActive = false;
         _ioCaptureActive = false;
@@ -240,7 +246,8 @@ internal static class RecordingSession
         // Final extend with one last frame's worth so the clip ends precisely where the
         // recorders did. The recorders' EndRecording closes the files synchronously, so
         // the elapsed time at this exact moment is the real duration.
-        OnFrame();
+        if (Playback.Current != null)
+            ExtendClipsToElapsedTime(Playback.Current);
 
         if (!SymbolUiRegistry.TryGetSymbolUi(_compositionSymbolId, out var compositionUi))
         {
@@ -427,68 +434,17 @@ internal static class RecordingSession
         {
             if (output.OutputData is TimeClip tc)
             {
-                // TimeRange is in timeline bars (placement); SourceRange is in file-time
-                // bars (anchored at 0). Keeping the two in different spaces is what makes
-                // cut / drag-start trim mathematically consistent — splitting a clip just
-                // narrows both ranges in their own coordinate space, and LoadDataClip
-                // maps file events without rebasing.
+                // TimeRange is in timeline bars (placement); SourceRange is in file time
+                // (anchored at 0, in the clip's own SourceUnit). Keeping the two in different
+                // spaces is what makes cut / drag-start trim mathematically consistent —
+                // splitting a clip just narrows both ranges in their own coordinate space,
+                // and LoadDataClip maps file events without rebasing.
                 tc.TimeRange = new TimeRange(startBars, startBars);
                 tc.SourceRange = new TimeRange(0f, 0f);
                 tc.LayerIndex = layer;
                 break;
             }
         }
-    }
-
-    /// <summary>
-    /// Canvas position for a fresh recording-clip op of type <paramref name="anchorSymbolId"/>.
-    /// Anchors below the lowest existing op of the same type (so successive recordings stay in a
-    /// tidy column), re-centres on the viewport when that anchor is off-screen, then hands the
-    /// preferred spot to <see cref="GraphUtils.FindFreePosition"/> for collision-avoidance —
-    /// without that last step, repeated recordings that all re-centre to the same viewport pile
-    /// up on top of each other.
-    /// </summary>
-    private static Vector2 FindFreeCanvasPositionForClip(Symbol compositionSymbol, Guid anchorSymbolId)
-    {
-        const float spacingY = 80f;
-        const float defaultX = 0f;
-        const float defaultY = 200f;
-
-        var preferred = new Vector2(defaultX, defaultY);
-
-        if (!SymbolUiRegistry.TryGetSymbolUi(compositionSymbol.Id, out var compositionUi))
-            return preferred;
-
-        var maxY = float.NegativeInfinity;
-        var anchorX = defaultX;
-        foreach (var (childId, childUi) in compositionUi.ChildUis)
-        {
-            if (!compositionSymbol.Children.TryGetValue(childId, out var symbolChild))
-                continue;
-            if (symbolChild.Symbol.Id != anchorSymbolId)
-                continue;
-
-            if (childUi.PosOnCanvas.Y > maxY)
-            {
-                maxY = childUi.PosOnCanvas.Y;
-                anchorX = childUi.PosOnCanvas.X;
-            }
-        }
-
-        if (!float.IsNegativeInfinity(maxY))
-            preferred = new Vector2(anchorX, maxY + spacingY);
-
-        // Re-centre on the visible canvas when the stack-anchor candidate is off-screen,
-        // so a new clip doesn't land far outside the viewport where it looks like nothing
-        // happened.
-        if (ProjectView.Focused?.GraphView is ScalableCanvas canvas)
-        {
-            var visible = canvas.GetVisibleCanvasArea();
-            if (visible.GetWidth() > 0 && visible.GetHeight() > 0 && !visible.Contains(preferred))
-                preferred = visible.GetCenter();
-        }
-
-        return GraphUtils.FindFreePosition(compositionUi, preferred, SymbolUi.Child.DefaultOpSize);
     }
 
     /// <summary>

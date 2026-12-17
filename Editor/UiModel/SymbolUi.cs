@@ -1,4 +1,5 @@
 #nullable enable
+using Newtonsoft.Json.Linq;
 using T3.Core.Model;
 using T3.Core.Operator;
 using T3.Editor.Gui.OutputUi;
@@ -81,6 +82,9 @@ public sealed partial class SymbolUi : ISelectionContainer
 
         foreach (var section in Sections)
             yield return section.Value;
+
+        foreach (var routePoint in ConnectionRoutes.GetLivePoints(Symbol))
+            yield return routePoint;
     }
 
     /// <summary>
@@ -261,6 +265,9 @@ public sealed partial class SymbolUi : ISelectionContainer
     }
 
     internal string Description { get; set; } = string.Empty;
+
+    /// <summary>Title template graph nodes of this symbol show instead of its name. Null if none is set.</summary>
+    internal SmartTitle? SmartTitle { get; set; }
     internal SymbolTags Tags { get; set; }
 
     /// <summary>
@@ -319,6 +326,26 @@ public sealed partial class SymbolUi : ISelectionContainer
         NeedsFix = 1 << 10,
         HasUpdate = 1 << 11,
         Obsolete = 1 << 12,
+
+        // Work states. A symbol has at most one; untagged means no state was assigned.
+        // SkillQuest hides Planned and Draft levels from players.
+        Planned = 1 << 13,
+        Draft = 1 << 14,
+        Done = 1 << 15,
+        Tested = 1 << 16,
+    }
+
+    internal const SymbolTags WorkStateTags = SymbolTags.Planned | SymbolTags.Draft | SymbolTags.Done | SymbolTags.Tested;
+
+    /// <summary>Toggles a tag. Work states are exclusive: setting one replaces the current work state.</summary>
+    internal static SymbolTags ToggleTag(SymbolTags tags, SymbolTags tag)
+    {
+        if ((tag & WorkStateTags) == 0)
+            return tags ^ tag;
+
+        var wasSet = tags.HasFlag(tag);
+        tags &= ~WorkStateTags;
+        return wasSet ? tags : tags | tag;
     }
 
     internal bool ReadOnly;
@@ -327,6 +354,13 @@ public sealed partial class SymbolUi : ISelectionContainer
     internal bool NeedsSaving => _hasBeenModified && !ReadOnly;
     private Dictionary<Guid, Child> _childUis = new();
     internal IReadOnlyDictionary<Guid, Child> ChildUis => _childUis;
+
+    /// <summary>
+    /// Serialized child uis of <see cref="Symbol.UnresolvedChildren"/>, written back as read so the
+    /// layout survives until the missing operators are available again.
+    /// </summary>
+    internal List<(Guid ChildId, Vector2 PosOnCanvas, JToken Json)> UnresolvedChildUiJsons { get; set; } = [];
+
     internal OrderedDictionary<Guid, ExternalLink> Links { get; private set; }
     internal List<TourPoint> TourPoints { get; private set; }
     
@@ -334,14 +368,20 @@ public sealed partial class SymbolUi : ISelectionContainer
     internal OrderedDictionary<Guid, IOutputUi> OutputUis { get; private set; }
     internal OrderedDictionary<Guid, Section> Sections { get; private set; }
 
+    /// <summary>Manual paths of connection lines in this composition.</summary>
+    internal ConnectionRoutes ConnectionRoutes { get; private set; } = new();
+
     internal void ReplaceWith(SymbolUi newSymbolUi)
     {
         _childUis = newSymbolUi._childUis;
+        UnresolvedChildUiJsons = newSymbolUi.UnresolvedChildUiJsons;
         InputUis = newSymbolUi.InputUis;
         OutputUis = newSymbolUi.OutputUis;
         Sections = newSymbolUi.Sections;
         Links = newSymbolUi.Links;
+        ConnectionRoutes = newSymbolUi.ConnectionRoutes;
         Description = newSymbolUi.Description;
+        SmartTitle = newSymbolUi.SmartTitle;
     }
 
     public override string ToString()

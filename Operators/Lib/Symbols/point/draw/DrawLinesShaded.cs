@@ -2,66 +2,55 @@ using T3.Core.Utils;
 
 namespace Lib.point.draw;
 
-[Guid("6b2f5350-6bb8-4f2c-92af-6e5fc81b8a82")]
+[Guid("90a5794c-4cec-41e1-bd79-403b40e5666f")]
 internal sealed class DrawLinesShaded : Instance<DrawLinesShaded>
 {
-    [Output(Guid = "516f4176-8031-45b5-b8e6-d668495dc655")]
+    [Output(Guid = "666fc224-b249-4959-b07f-4a6482344a1b")]
     public readonly Slot<Command> Output = new();
 
-        [Input(Guid = "ad1cb6a8-ff4e-400a-a91f-0664f476223e")]
-        public readonly InputSlot<T3.Core.DataTypes.BufferWithViews> GPoints = new InputSlot<T3.Core.DataTypes.BufferWithViews>();
+    [Input(Guid = "fe1ca570-d864-4a18-a500-d7b2311a9c78")]
+    public readonly InputSlot<BufferWithViews> GPoints = new();
 
-        [Input(Guid = "05dbd5e7-7794-410a-8b01-717cb5b451fa")]
-        public readonly InputSlot<System.Numerics.Vector4> Color = new InputSlot<System.Numerics.Vector4>();
+    [Input(Guid = "66c56537-7036-48a5-866b-3d21dc756c0e")]
+    public readonly InputSlot<Vector4> Color = new();
 
-        [Input(Guid = "2c273dce-e2b9-4124-a587-3b5ab721462e")]
-        public readonly InputSlot<float> LineWidth = new InputSlot<float>();
+    [Input(Guid = "e4ae8056-00bb-4220-80fc-69457debb26c")]
+    public readonly InputSlot<float> Width = new();
 
-        [Input(Guid = "5aab3b9a-42c3-4e56-91a3-1dbe8d2866a4", MappedType = typeof(WidthFXs))]
-        public readonly InputSlot<int> WidthFactor = new InputSlot<int>();
+    [Input(Guid = "3082feed-8084-4248-862f-f92c75323583", MappedType = typeof(WidthFXModes))]
+    public readonly InputSlot<int> WidthFactor = new();
 
-        [Input(Guid = "9ffb7462-b0eb-4c31-8c95-75b681f4161b")]
-        public readonly InputSlot<float> ShrinkWithDistance = new InputSlot<float>();
+    [Input(Guid = "76790f65-315a-42ee-b509-d01475a79f49")]
+    public readonly InputSlot<bool> UsePointScale = new();
 
-        [Input(Guid = "510680d2-4239-49f8-bfd5-53ed57780b38")]
-        public readonly InputSlot<bool> EnableZTest = new InputSlot<bool>();
+    [Input(Guid = "c000197c-192e-4073-a5aa-f2570933c4c8")]
+    public readonly InputSlot<int> Smoothing = new();
 
-        [Input(Guid = "72b59edd-d7df-45b5-ba47-fc7a1fc50ceb")]
-        public readonly InputSlot<T3.Core.DataTypes.Texture2D> Texture_ = new InputSlot<T3.Core.DataTypes.Texture2D>();
+    [Input(Guid = "bd54e934-b714-4ae8-b423-06387e977a65")]
+    public readonly InputSlot<float> MaxSegmentLength = new();
 
-        [Input(Guid = "881099c9-2d8b-4c72-8cee-5f717ea5cbf4", MappedType = typeof(SharedEnums.BlendModes))]
-        public readonly InputSlot<int> BlendMod = new InputSlot<int>();
+    [Input(Guid = "96e63ffb-bd62-4b24-8357-b27326f22898")]
+    public readonly InputSlot<bool> FlatCaps = new();
 
-        [Input(Guid = "941ecbd9-a85b-4d70-ad01-96a56f9daf9b")]
-        public readonly InputSlot<bool> EnableZWrite = new InputSlot<bool>();
+    [Input(Guid = "5a4e9d51-27c0-4c85-8cd9-37d7dbc27ce3")]
+    public readonly InputSlot<bool> EnableZWrite = new();
 
-        [Input(Guid = "a2211be9-2945-4ed3-8de5-d6704bab36fe")]
-        public readonly InputSlot<float> TransitionProgress = new InputSlot<float>();
+    [Input(Guid = "0295f9fc-3cef-4e93-a3a5-844c7f1d06e9")]
+    public readonly InputSlot<bool> EnableZTest = new();
 
-        [Input(Guid = "fd2ffbc0-f250-4327-97c8-1b0c98837c58")]
-        public readonly InputSlot<SharpDX.Direct3D11.TextureAddressMode> WrapMode = new InputSlot<SharpDX.Direct3D11.TextureAddressMode>();
+    [Input(Guid = "f219a75c-a4ab-4e09-a5cb-ab7448101317", MappedType = typeof(SharedEnums.BlendModes))]
+    public readonly InputSlot<int> BlendMode = new();
 
-        [Input(Guid = "c6c819e9-a876-48ae-8103-8e89f30ff22d")]
-        public readonly InputSlot<float> UvScale = new InputSlot<float>();
+    [Input(Guid = "0b1996a0-2255-4289-a07d-7a423fafc191")]
+    public readonly InputSlot<float> FadeNearest = new();
 
-        [Input(Guid = "0a7d68e7-e66a-466e-9ab2-bd0cd335b055", MappedType = typeof(UvModes))]
-        public readonly InputSlot<int> UvScaleFX = new InputSlot<int>();
+    [Input(Guid = "51a25054-678d-47f1-9de6-f7180515c178")]
+    public readonly InputSlot<ShaderGraphNode> ColorField = new();
 
-        [Input(Guid = "47bcd837-d4f4-40bf-b725-e10711dae0e8")]
-        public readonly InputSlot<float> FadeOutTooLong = new InputSlot<float>();
-        
-        private enum WidthFXs
-        {
-            None,
-            F1,
-            F2,
-        }
-
-        private enum UvModes
-        {
-            Stretch,
-            UFromFX1,
-            UFromFX2,
-        }
-        
+    private enum WidthFXModes
+    {
+        None = 0,
+        F1 = 1,
+        F2 = 2,
+    }
 }

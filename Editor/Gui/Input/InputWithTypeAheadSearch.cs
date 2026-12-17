@@ -28,7 +28,7 @@ internal static class InputWithTypeAheadSearch
         var inputId = ImGui.GetID(label); 
         var isSearchResultWindowOpen = inputId == _activeInputId;
         var shouldUpdateScroll = false;
-        var  wasSelected= false;
+        var wasSelected = false;
         selected = searchString;
 
         if (outlineOnly)
@@ -45,27 +45,22 @@ internal static class InputWithTypeAheadSearch
         
         if (isSearchResultWindowOpen)
         {
-            //Log.Debug("SearchString: " + searchString);
+            // Arrow keys only move the highlight; Return commits it. Reporting a selection here would
+            // apply the value on every key press and reset the highlight to the applied value.
             if (ImGui.IsKeyPressed(Key.CursorDown.ToImGuiKey(), true))
             {
                 if (_lastTypeAheadResults.Count > 0)
                 {
                     _selectedResultIndex = (_selectedResultIndex + 1).Clamp(0, _lastTypeAheadResults.Count-1);
                     shouldUpdateScroll = true;
-                    selected = searchString;
-                    wasSelected = true;
                 }
             }
             else if (ImGui.IsKeyPressed(Key.CursorUp.ToImGuiKey(), true))
             {
                 if (_lastTypeAheadResults.Count > 0)
                 {
-                    _selectedResultIndex--;
-                    if (_selectedResultIndex < 0)
-                        _selectedResultIndex = 0;
+                    _selectedResultIndex = (_selectedResultIndex - 1).Clamp(0, _lastTypeAheadResults.Count-1);
                     shouldUpdateScroll = true;
-                    selected = searchString;
-                    wasSelected = true;
                 }
             }
             
@@ -96,16 +91,6 @@ internal static class InputWithTypeAheadSearch
             }
         }
 
-        
-        //var filterInputChanged = true;
-        
-        // Sadly, ImGui will revert the searchSearch to its internal state if cursor is moved up or down.
-        // To apply is as a new result we need to revert that...
-        if (wasSelected)
-        {
-            searchString = selected;
-        }
-        
         ImGui.PopStyleColor();
             
             
@@ -135,10 +120,8 @@ internal static class InputWithTypeAheadSearch
         {
             _activeInputId = inputId;
 
-            var lastPosition = new Vector2(ImGui.GetItemRectMin().X, ImGui.GetItemRectMax().Y);
-            var size = new Vector2(ImGui.GetItemRectSize().X, 320);
-            ImGui.SetNextWindowPos(lastPosition);
-            ImGui.SetNextWindowSize(size);
+            var listArea = ImGuiUtils.PlaceDropDownList(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(),
+                                                        new Vector2(450, 300) * T3Ui.UiScaleFactor);
             if (ImGui.IsItemFocused() && ImGui.IsKeyPressed(Key.Return.ToImGuiKey()))
             {
                 wasSelected = true;
@@ -150,7 +133,8 @@ internal static class InputWithTypeAheadSearch
                                            | ImGuiWindowFlags.Tooltip // ugly as f**k. Sadly .PopUp will lead to random crashes.
                                            | ImGuiWindowFlags.NoFocusOnAppearing;
                 
-            ImGui.SetNextWindowSize(new Vector2(450,300));
+            ImGui.SetNextWindowPos(listArea.Min);
+            ImGui.SetNextWindowSize(listArea.GetSize());
             ImGui.PushStyleColor(ImGuiCol.PopupBg, UiColors.BackgroundFull.Rgba);
             if (ImGui.Begin("##typeAheadSearchPopup", ref isSearchResultWindowOpen,flags))
             {
@@ -194,7 +178,7 @@ internal static class InputWithTypeAheadSearch
                     // empty ID at the window root, which newer ImGui versions assert on.
                     ImGui.PushID(index);
                     ImGui.Selectable( item , isSelected, ImGuiSelectableFlags.None);
-                    CustomComponents.DrawSearchMatchUnderline(searchString, item, ImGui.GetItemRectMin());
+                    CustomComponents.DrawSearchMatchUnderlineForLastSelectable(searchString, item);
                     ImGui.PopID();
                     var isItemHovered = new ImRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax()).Contains( ImGui.GetMousePos());
                     isSelected = item == searchString;

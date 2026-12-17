@@ -1,5 +1,6 @@
 using ImGuiNET;
 using System.Diagnostics;
+using T3.Core.Operator;
 using T3.Editor.Gui.MagGraph.Interaction;
 using T3.Editor.Gui.Interaction;
 using T3.Editor.Gui.Interaction.Keyboard;
@@ -16,6 +17,127 @@ namespace T3.Editor.Gui.MagGraph.States
 {
     internal static class GraphStates
     {
+        /// <summary>
+        /// The op that pressing Tab appends to: the single visible selected op, if it has an output.
+        /// With Ctrl held, Tab prepends instead, so the op needs an input.
+        /// </summary>
+        internal static bool TryGetItemForTabInsertion(GraphUiContext context, out MagGraphItem item)
+        {
+            item = null;
+            if (context.StateMachine.CurrentState != Default
+                || !context.View.IsFocused
+                || ImGui.IsAnyItemActive()
+                || context.Selector.Selection.Count != 1)
+                return false;
+
+            var selected = context.Selector.Selection[0];
+            if (!context.View.IsItemVisible(selected)
+                || !context.Layout.Items.TryGetValue(selected.Id, out item))
+                return false;
+
+            return IsTabInsertingUpstream
+                       ? item.InputLines.Length > 0
+                       : item.OutputLines.Length > 0;
+        }
+
+        /** Ctrl+Tab inserts before the selected op, into its first input. */
+        internal static bool IsTabInsertingUpstream => ImGui.GetIO().KeyCtrl;
+
+        /// <summary>
+        /// Tab continues the op's existing flow: below it, or to the right if its first output already snaps horizontally.
+        /// Ctrl+Tab mirrors this above or to the left. Shift switches to the other direction, except into a snapped
+        /// input, which can only be split along its snap.
+        /// </summary>
+        internal static MagGraphItem.Directions GetTabInsertionDirection(MagGraphItem item)
+        {
+            bool isHorizontal;
+            if (IsTabInsertingUpstream)
+            {
+                var connectionIn = item.InputLines[0].ConnectionIn;
+                isHorizontal = connectionIn is { IsSnapped: true }
+                                   ? IsHorizontallySnapped(connectionIn)
+                                   : ImGui.GetIO().KeyShift;
+            }
+            else
+            {
+                isHorizontal = HasHorizontalSnappedOutput(item.OutputLines[0]) != ImGui.GetIO().KeyShift;
+            }
+
+            return isHorizontal ? MagGraphItem.Directions.Horizontal : MagGraphItem.Directions.Vertical;
+        }
+
+        /// <summary>
+        /// Opens the placeholder at the given direction of the item. A snapped input is split from the
+        /// upstream op's side, which opens the stack instead of covering the op above.
+        /// </summary>
+        private static void OpenPlaceholderForTabInsertion(GraphUiContext context, MagGraphItem item)
+        {
+            var direction = GetTabInsertionDirection(item);
+            if (!IsTabInsertingUpstream)
+            {
+                context.Placeholder.OpenForItemOutput(context, item, item.OutputLines[0], direction);
+                return;
+            }
+
+            var mainInputLine = item.InputLines[0];
+            var connectionIn = mainInputLine.ConnectionIn;
+            if (connectionIn is { IsSnapped: true }
+                && connectionIn.OutputLineIndex < connectionIn.SourceItem.OutputLines.Length)
+            {
+                context.Placeholder.OpenForItemOutput(context, connectionIn.SourceItem,
+                                                      connectionIn.SourceItem.OutputLines[connectionIn.OutputLineIndex], direction);
+                return;
+            }
+
+            context.Placeholder.OpenForItemInput(context, item, mainInputLine.Id, direction);
+        }
+
+        /// <summary>
+        /// The selection wins, so closing and reopening an operator works wherever the mouse rests: closing selects
+        /// the operator just left. Without a single selected operator, the one under the mouse opens.
+        /// </summary>
+        private static void OpenSelectedOrHoveredOperator(GraphUiContext context)
+        {
+            var instance = context.Selector.GetSelectedInstanceWithoutComposition();
+            if (instance == null)
+            {
+                var hoveredItem = context.ActiveItem ?? context.HoveredItem;
+                if (hoveredItem is { Variant: MagGraphItem.Variants.Operator })
+                    instance = hoveredItem.Instance;
+            }
+
+            if (instance == null || !CanOpen(instance))
+                return;
+
+            context.ProjectView.TrySetCompositionOpToChild(instance.SymbolChildId);
+        }
+
+        /// <summary>
+        /// Empty ops of editable packages can be entered so content can be added to them.
+        /// Empty read-only ops (most Lib ops) have nothing to show and nothing can be added.
+        /// </summary>
+        private static bool CanOpen(Instance instance)
+        {
+            return instance.Children.Count > 0 || !instance.Symbol.SymbolPackage.IsReadOnly;
+        }
+
+        private static bool IsHorizontallySnapped(MagGraphConnection connection)
+        {
+            return connection.Style is MagGraphConnection.ConnectionStyles.MainOutToMainInSnappedHorizontal
+                       or MagGraphConnection.ConnectionStyles.MainOutToInputSnappedHorizontal;
+        }
+
+        private static bool HasHorizontalSnappedOutput(MagGraphItem.OutputLine outputLine)
+        {
+            foreach (var c in outputLine.ConnectionsOut)
+            {
+                if (IsHorizontallySnapped(c))
+                    return true;
+            }
+
+            return false;
+        }
+
         internal static State<GraphUiContext> Default
             = new(
                   Enter: context =>
@@ -44,31 +166,27 @@ namespace T3.Editor.Gui.MagGraph.States
                                   return;
                               }
                           
-                              // Check keyboard commands if focused...
+                              // Keyboard commands need the graph focused, not hovered
                               if (context.View.IsFocused
-                                  && context.View.IsHovered
                                   && !ImGui.IsAnyItemActive())
                               {
-                                  // Tab create placeholder
-                                  if (ImGui.IsKeyReleased(ImGuiKey.Tab) && !ImGui.GetIO().KeyShift)
-                                  {
-                                      var focusedObject =
-                                          context.Selector.Selection.Count == 1 &&
-                                          context.View.IsItemVisible(context.Selector.Selection[0])
-                                              ? context.Selector.Selection[0]
-                                              : null;
+                                  // ImGui switches windows on Ctrl+Tab and would steal the focus from the graph
+                                  if (IsTabInsertingUpstream)
+                                      DrawUtils.ClaimKeyFromImGuiWindowSwitching(ImGuiKey.Tab);
 
-                                      if (focusedObject != null
-                                          && context.Layout.Items.TryGetValue(focusedObject.Id, out var focusedItem))
+                                  // Tab create placeholder
+                                  if (ImGui.IsKeyReleased(ImGuiKey.Tab))
+                                  {
+                                      if (TryGetItemForTabInsertion(context, out var focusedItem))
                                       {
-                                          if (focusedItem.OutputLines.Length > 0)
-                                          {
-                                              context.Placeholder.OpenForItemOutput(context, focusedItem, focusedItem.OutputLines[0]);
-                                          }
+                                          OpenPlaceholderForTabInsertion(context, focusedItem);
                                       }
                                       else
                                       {
-                                          var posOnCanvas = context.View.InverseTransformPositionFloat(ImGui.GetMousePos());
+                                          // Without the mouse over the graph, insert in the middle of the view
+                                          var posOnCanvas = context.View.IsHovered
+                                                                ? context.View.InverseTransformPositionFloat(ImGui.GetMousePos())
+                                                                : context.View.GetVisibleCanvasArea().GetCenter();
                                           context.Placeholder.OpenOnCanvas(context, posOnCanvas);
                                       }
 
@@ -79,37 +197,30 @@ namespace T3.Editor.Gui.MagGraph.States
                                   // {
                                   //     Modifications.DeleteSelectedOps(context);
                                   // }
+
+                                  if (UserActions.CloseOperator.Triggered())
+                                  {
+                                      context.ProjectView.TrySetCompositionOpToParent();
+                                  }
+                                  else if (UserActions.OpenOperator.Triggered())
+                                  {
+                                      OpenSelectedOrHoveredOperator(context);
+                                  }
                               }
 
                               if (!context.View.IsHovered)
                                   return;
 
-                              // Open children or parent component with keyboard
-                              if (UserActions.CloseOperator.Triggered() && ProjectView.Focused != null)
-                              {
-                                  ProjectView.Focused.TrySetCompositionOpToParent();
-                              }
-
-                              if (UserActions.OpenOperator.Triggered() && ProjectView.Focused != null)
-                              {
-                                  var isWindowActive = ImGui.IsWindowFocused() || ImGui.IsWindowHovered(ImGuiHoveredFlags.AllowWhenBlockedByPopup);
-
-                                  // Check if we have either an active (selected) item or a hovered item
-                                  var itemToOpen = context.ActiveItem ?? context.HoveredItem;
-
-                                  if (isWindowActive && itemToOpen != null && itemToOpen.Variant == MagGraphItem.Variants.Operator)
-                                  {
-                                      Debug.Assert(itemToOpen.Instance != null);
-                                      if (itemToOpen.Instance.Children.Count > 0)
-                                      {
-                                          ProjectView.Focused.TrySetCompositionOpToChild(itemToOpen.Instance.SymbolChildId);
-                                      }
-                                  }
-                              }
                               // Mouse click
                               var clickedDown = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
                               if (!clickedDown)
                                   return;
+
+                              if (context.ConnectionRouting.HandleClick(context) == ConnectionRouting.ClickResults.StartedDrag)
+                              {
+                                  context.StateMachine.SetState(DragRoutePoint, context);
+                                  return;
+                              }
 
                               // Open children or parent component
                               if (ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) 
@@ -120,16 +231,9 @@ namespace T3.Editor.Gui.MagGraph.States
                                   var clickedBackground = context.ActiveItem == null;
                                   if (clickedBackground)
                                   {
-                                      // Skip double-clicks that started before the view was opened,
-                                      // e.g. the click that opened the project from the hub
-                                      if (!ProjectView.Focused.OpenedWithinDoubleClickTime)
-                                      {
-                                          // Already at the root composition -> return to the project hub
-                                          if (!ProjectView.Focused.TrySetCompositionOpToParent())
-                                          {
-                                              ProjectView.Focused.Close();
-                                          }
-                                      }
+                                      // At the root this is a no-op on purpose: leaving to the project hub
+                                      // on an accidental double-click is too disruptive during live use.
+                                      ProjectView.Focused.TrySetCompositionOpToParent();
                                   }
                                   else
                                   {
@@ -156,7 +260,7 @@ namespace T3.Editor.Gui.MagGraph.States
                                           // MagGraph scope to the legacy graph, so it's correctly saved for the Symbol in the user settings...
                                           //ProjectView.Focused?.GraphCanvas?.SetTargetScope(context.Canvas.GetTargetScope());
 
-                                          if (context.ActiveItem.Instance.Children.Count > 0)
+                                          if (CanOpen(context.ActiveItem.Instance))
                                           {
                                               ProjectView.Focused.TrySetCompositionOpToChild(context.ActiveItem.Instance.SymbolChildId);
                                           }
@@ -211,27 +315,38 @@ namespace T3.Editor.Gui.MagGraph.States
     
 
         /// <summary>
-        /// Active while long tapping on background for insertion
+        /// Active while the mouse is held on the background. Releasing after a long tap without moving opens
+        /// the placeholder; moving further than the click threshold leaves the gesture to fence selection.
         /// </summary>
         internal static State<GraphUiContext> HoldBackground
             = new(
                   Enter: _ => { },
                   Update: context =>
                           {
-                              if (!ImGui.IsMouseDown(ImGuiMouseButton.Left)
-                                  || !context.View.IsFocused
-                                  || ImGui.IsMouseDragging(ImGuiMouseButton.Left))
+                              if (!context.View.IsFocused)
                               {
                                   context.StateMachine.SetState(Default, context);
                                   return;
                               }
 
+                              // Decided on release, so a fence drag that starts slowly never opens the placeholder.
+                              var movedSincePress = ImGui.GetIO().MouseDragMaxDistanceAbs[0].Length() >= UserSettings.Config.ClickThreshold;
                               const float longTapDuration = 0.3f;
                               var longTapProgress = context.StateMachine.StateTime / longTapDuration;
-                              MagItemMovement.UpdateLongPressIndicator(longTapProgress);
 
-                              if (!(longTapProgress > 1))
+                              if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                              {
+                                  if (!movedSincePress)
+                                      MagItemMovement.UpdateLongPressIndicator(MathF.Min(longTapProgress, 1));
+
                                   return;
+                              }
+
+                              if (movedSincePress || longTapProgress < 1)
+                              {
+                                  context.StateMachine.SetState(Default, context);
+                                  return;
+                              }
 
                               // TODO: setting both, state and placeholder, feels awkward.
                               context.StateMachine.SetState(Placeholder, context);
@@ -280,7 +395,7 @@ namespace T3.Editor.Gui.MagGraph.States
 
                               if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
                               {
-                                  MagItemMovement.SelectActiveItem(context);
+                                  MagItemMovement.SelectActiveItem(context, openParametersIfSelected: true);
                                   context.ItemMovement.Reset();
                                   context.StateMachine.SetState(Default, context);
                                   return;
@@ -334,6 +449,7 @@ namespace T3.Editor.Gui.MagGraph.States
                          {
                              context.ItemMovement.PrepareDragInteraction();
                              context.ItemMovement.StartDragOperation(context);
+                             EdgeScrolling.Reset();
                          },
                   Update: context =>
                           {
@@ -345,9 +461,44 @@ namespace T3.Editor.Gui.MagGraph.States
                                   return;
                               }
 
+                              EdgeScrolling.Update(context.View);
                               context.ItemMovement.UpdateDragging(context);
+                              context.ItemMovement.UpdateRoutePointsFollowingDrag();
                           },
                   Exit: context => { context.ItemMovement.StopDragOperation(); }
+                 );
+
+        /// <summary>
+        /// Dragging a route point of a connection line. Dropping it on a point of another cable from the same output
+        /// merges the two; shaking it removes it.
+        /// </summary>
+        internal static State<GraphUiContext> DragRoutePoint
+            = new(
+                  Enter: _ => { },
+                  Update: context =>
+                          {
+                              if (ImGui.IsKeyPressed(ImGuiKey.Escape))
+                              {
+                                  context.ConnectionRouting.CancelDrag(context);
+                                  context.StateMachine.SetState(Default, context);
+                                  return;
+                              }
+
+                              if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+                              {
+                                  context.ConnectionRouting.CompleteDrag(context);
+                                  context.StateMachine.SetState(Default, context);
+                                  return;
+                              }
+
+                              EdgeScrolling.Update(context.View);
+                              context.ConnectionRouting.UpdateDrag(context);
+
+                              // Shaking a point off removes it and ends the drag.
+                              if (!context.ConnectionRouting.IsDraggingPoint)
+                                  context.StateMachine.SetState(Default, context);
+                          },
+                  Exit: context => { context.ConnectionRouting.CancelDrag(context); }
                  );
 
         /// <summary>
@@ -360,7 +511,6 @@ namespace T3.Editor.Gui.MagGraph.States
                           {
                               var sourceItem = context.ActiveItem;
                               Debug.Assert(sourceItem != null);
-                              Debug.Assert(sourceItem.OutputLines.Length > 0);
                               Debug.Assert(context.ActiveSourceOutputId != Guid.Empty);
 
                               // Click
@@ -403,10 +553,9 @@ namespace T3.Editor.Gui.MagGraph.States
                   Enter: _ => { },
                   Update: context =>
                           {
-                              var sourceItem = context.ActiveItem;
-                              Debug.Assert(sourceItem != null);
-                              Debug.Assert(sourceItem.OutputLines.Length > 0 ||
-                                           sourceItem.Variant == MagGraphItem.Variants.Output);
+                              // This state is entered from an input anchor, so the interaction happens on
+                              // the target item. It may well have no outputs at all (e.g. [SendToOutput]).
+                              Debug.Assert(context.ActiveTargetItem != null);
                               Debug.Assert(context.ActiveTargetInputId != Guid.Empty);
 
                               // Click
@@ -470,12 +619,10 @@ namespace T3.Editor.Gui.MagGraph.States
 
                                   if (MagItemMovement.DisconnectedInputWouldCollapseLine(connection))
                                   {
-                                      var collectSnappedItems = MagItemMovement.CollectSnappedItems(connection.TargetItem);
-                                      collectSnappedItems.Remove(connection.TargetItem);
+                                      var yThreshold = connection.TargetItem.PosOnCanvas.Y + MagGraphItem.GridSize.Y * (connection.InputLineIndex + 0.5f);
                                       MagItemMovement.MoveSnappedItemsVertically(context,
-                                                                                 collectSnappedItems,
-                                                                                 connection.TargetItem.PosOnCanvas.Y +
-                                                                                 MagGraphItem.GridSize.Y * (connection.InputLineIndex + 0.5f),
+                                                                                 MagItemMovement.CollectSnappedItemsBelow(connection.TargetItem, yThreshold),
+                                                                                 yThreshold,
                                                                                  -MagGraphItem.GridSize.Y);
                                   }
                                   // var deletedLineIndex = 0;
@@ -514,7 +661,7 @@ namespace T3.Editor.Gui.MagGraph.States
     
         internal static State<GraphUiContext> DragConnectionEnd
             = new(
-                  Enter: _ => { },
+                  Enter: _ => EdgeScrolling.Reset(),
                   Update: context =>
                           {
                               if (ImGui.IsKeyDown(ImGuiKey.Escape))
@@ -523,6 +670,7 @@ namespace T3.Editor.Gui.MagGraph.States
                                   return;
                               }
 
+                              EdgeScrolling.Update(context.View);
                               var posOnCanvas = context.View.InverseTransformPositionFloat(ImGui.GetMousePos());
                               context.PeekAnchorInCanvas = posOnCanvas;
 
@@ -568,13 +716,6 @@ namespace T3.Editor.Gui.MagGraph.States
                   Enter: InputPicking.Init,
                   Update: InputPicking.DrawHiddenInputSelector,
                   Exit: InputPicking.Reset
-                 );
-
-        internal static State<GraphUiContext> PickOutput
-            = new(
-                  Enter: OutputPicking.Init,
-                  Update => { }, //OutputPicking.DrawHiddenOutputSelector,
-                  Exit: OutputPicking.Reset
                  );
 
 
@@ -644,7 +785,7 @@ namespace T3.Editor.Gui.MagGraph.States
 
         internal static State<GraphUiContext> DragConnectionBeginning
             = new(
-                  Enter: _ => { },
+                  Enter: _ => EdgeScrolling.Reset(),
                   Update: context =>
                           {
                               if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
@@ -680,7 +821,10 @@ namespace T3.Editor.Gui.MagGraph.States
                                   context.CancelMacroCommand();
                                   context.Layout.FlagStructureAsChanged();
                                   context.StateMachine.SetState(Default, context);
+                                  return;
                               }
+
+                              EdgeScrolling.Update(context.View);
                           },
                   Exit: _ => { });
 
@@ -715,7 +859,8 @@ namespace T3.Editor.Gui.MagGraph.States
         /// <summary>
         /// Starts dragging temp connections from the picked output. If the dragged item is part of a multi-selection,
         /// the primary outputs of all other selected operators with a matching type are picked up too, ordered by
-        /// canvas position, so they can be dropped onto a multi-input or the symbol browser together.
+        /// canvas position, so they can be dropped onto a multi-input or the symbol browser together. Outputs already
+        /// snapped in the dragged direction are skipped, so a stack of ops only contributes its free ends.
         /// </summary>
         private static void AddTempConnectionsForOutputDrag(GraphUiContext context, MagGraphItem sourceItem, MagGraphItem.OutputLine outputLine)
         {
@@ -732,6 +877,9 @@ namespace T3.Editor.Gui.MagGraph.States
                         continue;
 
                     if (item.OutputLines.Length == 0 || item.OutputLines[0].Output.ValueType != outputType)
+                        continue;
+
+                    if (IsOutputSnapped(item.OutputLines[0], context.ActiveOutputDirection))
                         continue;
 
                     draggedItems.Add(item);
@@ -764,6 +912,22 @@ namespace T3.Editor.Gui.MagGraph.States
                                                     MultiInputIndex = index,
                                                 });
             }
+        }
+
+        private static bool IsOutputSnapped(MagGraphItem.OutputLine outputLine, MagGraphItem.Directions direction)
+        {
+            foreach (var c in outputLine.ConnectionsOut)
+            {
+                if (!c.IsSnapped)
+                    continue;
+
+                var isVertical = c.Style is MagGraphConnection.ConnectionStyles.MainOutToMainInSnappedVertical
+                                     or MagGraphConnection.ConnectionStyles.AdditionalOutToMainInputSnappedVertical;
+                if (isVertical == (direction == MagGraphItem.Directions.Vertical))
+                    return true;
+            }
+
+            return false;
         }
     }
 }

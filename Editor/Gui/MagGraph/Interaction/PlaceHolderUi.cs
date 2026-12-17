@@ -8,6 +8,8 @@ using T3.Core.Model;
 using T3.Core.Utils;
 using T3.Editor.App;
 using T3.Editor.Gui.Help;
+using T3.Editor.Gui.Interaction.Variations;
+using T3.Editor.Gui.Interaction.Variations.Model;
 using T3.Editor.Gui.MagGraph.Model;
 using T3.Editor.Gui.MagGraph.States;
 using T3.Editor.Gui.Styling;
@@ -31,7 +33,10 @@ internal static class PlaceHolderUi
         bool onlyMultiInputs = false)
     {
         _selectedSymbolUi = null;
+        _wasPickedWithKeys = false;
         _focusInputNextTime = true;
+        _scrollToSelected = true;
+        ResetPresets();
 
         Filter.FilterInputType = inputFilter;
         Filter.FilterOutputType = outputFilter;
@@ -56,8 +61,26 @@ internal static class PlaceHolderUi
         Filter.Reset();
         _placeholderItem = null;
         _selectedSymbolUi = null;
+        _wasPickedWithKeys = false;
+        ResetPresets();
         _rowHeight = 0;
         _focusInputNextTime = false;
+    }
+
+    /// <summary>
+    /// Makes the symbol focused in the browser the one Return inserts and the help window previews; null while the
+    /// focus is on a namespace.
+    /// </summary>
+    internal static void SelectSymbolFromBrowsing(SymbolUi? symbolUi)
+    {
+        _selectedSymbolUi = symbolUi;
+        _wasPickedWithKeys = symbolUi != null;
+    }
+
+    /** The search input comes back when browsing returns to the top level and needs the keyboard again. */
+    internal static void FocusSearchInputNextFrame()
+    {
+        _focusInputNextTime = true;
     }
 
     internal static UiResults Draw(GraphUiContext context, out SymbolUi? selectedUi)
@@ -75,6 +98,10 @@ internal static class PlaceHolderUi
         Filter.UpdateIfNecessary(context.Selector);
 
         uiResult |= DrawSearchInput(context, drawList);
+
+        // The help window previews the suggestion picked with the keys; hovering an entry later this frame wins
+        if (_selectedSymbolUi != null)
+            HoveredHelpTarget.SetOperator(_selectedSymbolUi.Symbol.Id);
 
         var pMin = context.View.TransformPosition(_placeholderItem.PosOnCanvas);
         var pMax = context.View.TransformPosition(_placeholderItem.Area.Max);
@@ -98,15 +125,6 @@ internal static class PlaceHolderUi
         selectedUi = _selectedSymbolUi;
         return uiResult;
     }
-    
-    // TODO: Implement preset search
-    // if (_selectedSymbolUi != null)
-    // {
-    //     if (Filter.PresetFilterString != string.Empty && (Filter.WasUpdated || _selectedItemChanged))
-    //     {
-    //
-    //     }
-    // }
     
     /// <summary>
     /// Scrolls the canvas so the placeholder and the space its results list will occupy are on screen.
@@ -179,9 +197,17 @@ internal static class PlaceHolderUi
             ImGui.PushID("SymbolBrowserSearch");
             ImGui.InputText("##symbolBrowserFilter",
                             ref Filter.SearchString,
-                            20,
+                            MaxSearchLength,
                             ImGuiInputTextFlags.AutoSelectAll);
             ImGui.PopID();
+
+            // A leading space only opens presets for an operator picked on purpose, not one left over from deleted text
+            if (Filter.SearchString.Length > 0 && Filter.SearchString[0] == ' ' && !_wasPickedWithKeys)
+            {
+                Filter.SearchString = Filter.SearchString.TrimStart();
+            }
+
+            DrawSuggestion(drawList, padding);
 
             ImGui.PopStyleColor();
             ImGui.PopStyleVar();
@@ -211,11 +237,20 @@ internal static class PlaceHolderUi
             }
         }
 
-        if (Filter.WasUpdated)
+        // A space after the preset completes the insertion and continues with editing its parameters
+        if (IsChoosingPreset && Filter.SearchString.EndsWith(' ') && GetPresetSearch(out _).Length > 0 && _selectedSymbolUi != null)
+        {
+            uiResult |= UiResults.Create | UiResults.EditParameters;
+        }
+
+        // While choosing a preset the symbol picked before the space stays selected
+        if (Filter.WasUpdated && !IsChoosingPreset)
         {
             _selectedSymbolUi = Filter.MatchingSymbolUis.Count > 0
                                     ? Filter.MatchingSymbolUis[0]
                                     : null;
+            _wasPickedWithKeys = false;
+            _scrollToSelected = true;
             _rowHeight = 0;
             uiResult |= UiResults.SelectionChanged;
         }
@@ -301,7 +336,7 @@ internal static class PlaceHolderUi
             }
         }
 
-        last.Y = last.Y.Clamp(0, 250);
+        last.Y = last.Y.Clamp(0, 250 * T3Ui.UiScaleFactor);
 
         var resultAreaOnScreen = ImRect.RectWithSize(resultPosOnScreen, last);
 
@@ -315,7 +350,11 @@ internal static class PlaceHolderUi
         {
             FrameStats.Current.OpenedPopupHovered = ImGui.IsWindowHovered();
 
-            if (!string.IsNullOrEmpty(filter.SearchString)
+            if (IsChoosingPreset && _selectedSymbolUi != null)
+            {
+                result |= DrawPresetEntries(_selectedSymbolUi);
+            }
+            else if (!string.IsNullOrEmpty(filter.SearchString)
                 || filter.FilterInputType != null
                 || filter.FilterOutputType != null)
             {
@@ -366,14 +405,18 @@ internal static class PlaceHolderUi
     {
         var result = UiResults.None;
 
-        if (ImGui.IsKeyReleased(Key.CursorDown.ToImGuiKey()))
+        if (ImGui.IsKeyPressed(Key.CursorDown.ToImGuiKey()))
         {
             UiListHelpers.AdvanceSelectedItem(filter.MatchingSymbolUis!, ref _selectedSymbolUi, 1);
+            _wasPickedWithKeys = true;
+            _scrollToSelected = true;
             result = UiResults.SelectionChanged;
         }
-        else if (ImGui.IsKeyReleased(Key.CursorUp.ToImGuiKey()))
+        else if (ImGui.IsKeyPressed(Key.CursorUp.ToImGuiKey()))
         {
             UiListHelpers.AdvanceSelectedItem(filter.MatchingSymbolUis!, ref _selectedSymbolUi, -1);
+            _wasPickedWithKeys = true;
+            _scrollToSelected = true;
             result = UiResults.SelectionChanged;
         }
 
@@ -382,8 +425,9 @@ internal static class PlaceHolderUi
         if (gotAMatch)
             _selectedSymbolUi = filter.MatchingSymbolUis[0];
 
-        if (_selectedSymbolUi == null && EditorSymbolPackage.AllSymbolUis.Any())
-            _selectedSymbolUi = EditorSymbolPackage.AllSymbolUis.First();
+        // Opening with a type filter computes the matches before the first frame, so nothing is selected yet
+        if (_selectedSymbolUi == null && filter.MatchingSymbolUis.Count > 0)
+            _selectedSymbolUi = filter.MatchingSymbolUis[0];
 
         // --- ImGuiListClipper integration (only when child is visible) ---
         var count = filter.MatchingSymbolUis.Count;
@@ -404,21 +448,57 @@ internal static class PlaceHolderUi
 
                 clipper.Begin(count, _rowHeight);
 
+                // The clipper skips rows outside the view, so the one to reveal is drawn on request and scrolls itself in
+                var rowToReveal = -1;
+                if (_scrollToSelected && _selectedSymbolUi != null)
+                {
+                    rowToReveal = filter.MatchingSymbolUis.IndexOf(_selectedSymbolUi);
+                    if (rowToReveal >= 0)
+                        clipper.IncludeItemByIndex(rowToReveal);
+
+                    _scrollToSelected = false;
+                }
+
+                var drawnRowCount = 0;
                 while (clipper.Step())
                 {
                     for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
                     {
                         var symbolUi = filter.MatchingSymbolUis[i];
                         result |= DrawSymbolUiEntry(context, symbolUi);
+                        if (i == rowToReveal)
+                            ScrollLastItemIntoView();
                     }
+
+                    drawnRowCount += clipper.DisplayEnd - clipper.DisplayStart;
                 }
 
                 clipper.End();
+
+                // The list is sized from last frame's extent, so skipped rows must count or it never grows past its first size
+                if (drawnRowCount < count)
+                    ImGui.Dummy(Vector2.Zero);
             }
         }
 
-        WindowContentExtend.ExtendToLastItem(200);
+        WindowContentExtend.ExtendToLastItem((int)(200 * T3Ui.UiScaleFactor));
         return result;
+    }
+
+    /** Scrolls only if the row is cut off, keeping some rows of context in the direction of travel. */
+    private static void ScrollLastItemIntoView()
+    {
+        var padding = ImGui.GetStyle().WindowPadding.Y;
+        var windowTop = ImGui.GetWindowPos().Y + padding;
+        var windowBottom = ImGui.GetWindowPos().Y + ImGui.GetWindowHeight() - padding;
+        if (ImGui.GetItemRectMin().Y < windowTop)
+        {
+            ImGui.SetScrollHereY(RevealMarginFraction);
+        }
+        else if (ImGui.GetItemRectMax().Y > windowBottom)
+        {
+            ImGui.SetScrollHereY(1 - RevealMarginFraction);
+        }
     }
 
     internal static UiResults DrawSymbolUiEntry(GraphUiContext context, SymbolUi symbolUi, bool showType=true)
@@ -468,6 +548,8 @@ internal static class PlaceHolderUi
         // var dl = ImGui.GetForegroundDrawList();
         // dl.AddRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax(), Color.Green);
         
+        var isNonLib = !SymbolAnalysis.TryGetOperatorType(symbolUi.Symbol, out _);
+
         var isHovered = ImGui.IsItemHovered();
         if (isHovered)
         {
@@ -476,8 +558,15 @@ internal static class PlaceHolderUi
 
             if (!HelpWindow.HoverPreviewActive)
             {
-                ImGui.SetNextWindowSize(new Vector2(300, 0));
+                // Custom symbols: show where they live
+                
+                ImGui.SetNextWindowSize(new Vector2(300 * T3Ui.UiScaleFactor, 0));
                 ImGui.BeginTooltip();
+                if (isNonLib)
+                {
+                    CustomComponents.StylizedText(symbolUi.Symbol.Namespace, Fonts.FontSmall, UiColors.TextMuted);
+                    ImGui.Spacing();
+                }
                 OperatorHelp.DrawHelpSummary(symbolUi, false);
                 ImGui.EndTooltip();
             }
@@ -486,11 +575,30 @@ internal static class PlaceHolderUi
         ImGui.SameLine(ImGui.GetItemRectMin().X - ImGui.GetWindowPos().X);
         ImGui.TextUnformatted(symbolUi.Symbol.Name);
 
+        // Non-Lib indicator (same check and color as in MagGraphCanvas.DrawNode)
+        if (isNonLib)
+        {
+            var nameRect = new ImRect(ImGui.GetItemRectMin(), ImGui.GetItemRectMax());
+            var scale = T3Ui.UiScaleFactor;
+            var indicatorSize = new Vector2(4, 3) * scale;
+
+            ImGui.SameLine(0, 6 * scale);
+            ImGui.Dummy(indicatorSize);
+
+            var pMin = new Vector2(ImGui.GetItemRectMin().X,
+                                   (nameRect.Min.Y + nameRect.Max.Y) * 0.5f - indicatorSize.Y * 0.5f);
+            var pMax = pMin + indicatorSize;
+
+            var dl = ImGui.GetWindowDrawList();
+            dl.AddRectFilled(pMin, pMax, UiColors.StatusActivated);
+            dl.AddRect(pMin - Vector2.One, pMax + Vector2.One, UiColors.WindowBackground.Fade(0.4f));
+        }
+
         if (showType && type != null)
         {
             ImGui.SameLine(0,10);
             ImGui.PushStyleVar(ImGuiStyleVar.Alpha, 0.3f);
-            ImGui.TextUnformatted(type.Name.ToString());
+            ImGui.TextUnformatted(type.Name);
             ImGui.PopStyleVar();
         }
 
@@ -498,6 +606,187 @@ internal static class PlaceHolderUi
         ImGui.PopID();
 
         return result;
+    }
+
+    /// <summary>
+    /// A space after the symbol name switches the list to that symbol's presets. Without a typed name it uses the
+    /// symbol picked with the arrow keys.
+    /// </summary>
+    private static bool IsChoosingPreset
+    {
+        get
+        {
+            var spaceIndex = Filter.SearchString.IndexOf(' ');
+            return spaceIndex > 0 || spaceIndex == 0 && _selectedSymbolUi != null;
+        }
+    }
+
+    /// <summary>The preset filter is the text after the first space; <paramref name="rawSearch"/> keeps trailing spaces.</summary>
+    private static string GetPresetSearch(out string rawSearch)
+    {
+        var search = Filter.SearchString;
+        var spaceIndex = search.IndexOf(' ');
+        rawSearch = spaceIndex < 0 ? string.Empty : search[(spaceIndex + 1)..];
+        return rawSearch;
+    }
+
+    /// <summary>
+    /// Lists the presets of the selected symbol matching the text after the space. Without a filter "Default"
+    /// (no preset) comes first.
+    /// </summary>
+    private static UiResults DrawPresetEntries(SymbolUi symbolUi)
+    {
+        var result = UiResults.None;
+        UpdatePresetMatches(symbolUi);
+
+        var wasMovedByKey = false;
+        if (ImGui.IsKeyPressed(Key.CursorDown.ToImGuiKey()))
+        {
+            _presetIndex = Math.Min(_presetIndex + 1, _presetMatches.Count - 1);
+            wasMovedByKey = true;
+        }
+        else if (ImGui.IsKeyPressed(Key.CursorUp.ToImGuiKey()))
+        {
+            _presetIndex = Math.Max(_presetIndex - 1, 0);
+            wasMovedByKey = true;
+        }
+
+        CustomComponents.StylizedText(_presetHeader, Fonts.FontSmall, UiColors.TextMuted);
+        if (_presetMatches.Count == 0)
+        {
+            CustomComponents.StylizedText("No matching preset", Fonts.FontNormal, UiColors.TextDisabled);
+        }
+
+        for (var index = 0; index < _presetMatches.Count; index++)
+        {
+            var preset = _presetMatches[index];
+            ImGui.PushID(index);
+            if (ImGui.Selectable(preset?.Title ?? DefaultPresetLabel, index == _presetIndex))
+            {
+                _presetIndex = index;
+                result |= UiResults.Create;
+            }
+
+            if (index == _presetIndex && wasMovedByKey)
+                ImGui.SetScrollHereY();
+
+            ImGui.PopID();
+        }
+
+        WindowContentExtend.ExtendToLastItem((int)(200 * T3Ui.UiScaleFactor));
+        return result;
+    }
+
+    private static void UpdatePresetMatches(SymbolUi symbolUi)
+    {
+        var filter = GetPresetSearch(out _).Trim();
+        if (symbolUi == _presetSymbolUi && filter == _lastPresetFilter)
+            return;
+
+        if (symbolUi != _presetSymbolUi)
+            _presetHeader = symbolUi.Symbol.Name + " Presets";
+
+        _presetSymbolUi = symbolUi;
+        _lastPresetFilter = filter;
+        _presetMatches.Clear();
+        _presetIndex = 0;
+
+        if (filter.Length == 0)
+            _presetMatches.Add(null);
+
+        var pool = VariationHandling.GetOrLoadVariations(symbolUi.Symbol.Id);
+        foreach (var titleMustStartWithFilter in TitleMatchPasses)
+        {
+            foreach (var variation in pool.AllVariations)
+            {
+                if (!variation.IsPreset || variation.Title == null)
+                    continue;
+
+                var startsWith = variation.Title.StartsWith(filter, StringComparison.OrdinalIgnoreCase);
+                var isMatch = titleMustStartWithFilter
+                                  ? startsWith
+                                  : !startsWith && variation.Title.Contains(filter, StringComparison.OrdinalIgnoreCase);
+                if (isMatch)
+                    _presetMatches.Add(variation);
+            }
+        }
+    }
+
+    /** The preset to apply when creating, or null for the symbol's defaults */
+    internal static Variation? SelectedPreset
+        => IsChoosingPreset && _presetIndex >= 0 && _presetIndex < _presetMatches.Count
+               ? _presetMatches[_presetIndex]
+               : null;
+
+    private static void ResetPresets()
+    {
+        _presetMatches.Clear();
+        _presetSymbolUi = null;
+        _lastPresetFilter = string.Empty;
+        _presetIndex = 0;
+    }
+
+    /// <summary>
+    /// Grey text after the typed search that completes the selected item and tells what a space does next.
+    /// When the field is too narrow, the key hint moves outside to its right so it never covers the search.
+    /// </summary>
+    private static void DrawSuggestion(ImDrawListPtr drawList, Vector2 padding)
+    {
+        // Without typed text it would cover the "search..." placeholder, and a leading space is ignored anyway
+        if (_selectedSymbolUi == null || Filter.SearchString.Length == 0)
+            return;
+
+        // Rebuilt only when what it describes changes
+        if (_selectedSymbolUi != _suggestionSymbolUi
+            || Filter.SearchString != _suggestionSearch
+            || _presetIndex != _suggestionPresetIndex)
+        {
+            _suggestionSymbolUi = _selectedSymbolUi;
+            _suggestionSearch = Filter.SearchString;
+            _suggestionPresetIndex = _presetIndex;
+            BuildSuggestion(_selectedSymbolUi, out var completion, out var keyHint);
+            KeyHintText.Parse("{" + completion + "}", _completionSegments);
+            KeyHintText.Parse(keyHint, _keyHintSegments);
+        }
+
+        var textPos = ImGui.GetItemRectMin() + padding + new Vector2(ImGui.CalcTextSize(Filter.SearchString).X, 0);
+        var fieldRight = ImGui.GetItemRectMax().X - padding.X;
+        var completionWidth = KeyHintText.GetWidth(_completionSegments);
+        var completionFits = textPos.X + completionWidth <= fieldRight;
+        if (completionFits)
+            KeyHintText.Draw(drawList, textPos, _completionSegments);
+
+        var keyHintPos = new Vector2(textPos.X + completionWidth, textPos.Y);
+        if (!completionFits || keyHintPos.X + KeyHintText.GetWidth(_keyHintSegments) > fieldRight)
+        {
+            // The placeholder box and the input field differ in width when the canvas is zoomed
+            keyHintPos.X = MathF.Max(ImGui.GetItemRectMax().X, _placeholderAreaOnScreen.Max.X);
+        }
+
+        KeyHintText.Draw(drawList, keyHintPos, _keyHintSegments);
+    }
+
+    /// <param name="completion">The rest of the selected name after the typed text</param>
+    /// <param name="keyHint">What to type or press next, in <see cref="KeyHintText"/> markup</param>
+    private static void BuildSuggestion(SymbolUi selectedSymbolUi, out string completion, out string keyHint)
+    {
+        completion = string.Empty;
+        keyHint = string.Empty;
+        if (Filter.SearchString.Length == 0)
+            return;
+
+        if (IsChoosingPreset)
+        {
+            var presetSearch = GetPresetSearch(out _);
+            var title = SelectedPreset?.Title ?? (_presetMatches.Count > 0 ? DefaultPresetLabel : string.Empty);
+            completion = title.StartsWith(presetSearch, StringComparison.OrdinalIgnoreCase) ? title[presetSearch.Length..] : string.Empty;
+            keyHint = presetSearch.Length == 0 ? "   type a preset,  [Space] insert and edit" : "   [Space] insert and edit";
+            return;
+        }
+
+        var name = selectedSymbolUi.Symbol.Name;
+        completion = name.StartsWith(Filter.SearchString, StringComparison.OrdinalIgnoreCase) ? name[Filter.SearchString.Length..] : string.Empty;
+        keyHint = "   [Space] presets";
     }
 
     private static bool IsRelevantNamespace(GraphUiContext context, string symbolNamespace)
@@ -515,8 +804,30 @@ internal static class PlaceHolderUi
         return isRelevantNamespace;
     }
 
+    private const int MaxSearchLength = 48;
+    private const string DefaultPresetLabel = "Default";
+    private static readonly bool[] TitleMatchPasses = [true, false];
+
+    private static readonly List<Variation?> _presetMatches = new(16);
+    private static SymbolUi? _presetSymbolUi;
+    private static string _presetHeader = string.Empty;
+    private static string _lastPresetFilter = string.Empty;
+    private static int _presetIndex;
+    private static readonly List<KeyHintText.Segment> _completionSegments = new(1);
+    private static readonly List<KeyHintText.Segment> _keyHintSegments = new(4);
+    private static SymbolUi? _suggestionSymbolUi;
+    private static string? _suggestionSearch;
+    private static int _suggestionPresetIndex = -1;
+
     private static bool _focusInputNextTime = true;
     private static SymbolUi? _selectedSymbolUi;
+
+    /** Up/Down chose the selection since the search last changed */
+    private static bool _wasPickedWithKeys;
+    private static bool _scrollToSelected;
+
+    /** Where a revealed row lands, as a fraction of the list's height from the edge it came in at. */
+    private const float RevealMarginFraction = 0.2f;
     private static ImRect _placeholderAreaOnScreen;
     internal static readonly SymbolFilter Filter = new();
     private static MagGraphItem? _placeholderItem;
@@ -535,5 +846,6 @@ internal static class PlaceHolderUi
         Create = 1 << 4,
         Cancel = 1 << 5,
         ClickedOutside = 1 << 6,
+        EditParameters = 1 << 7,
     }
 }

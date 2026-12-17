@@ -31,6 +31,19 @@ internal static partial class ProjectXml
         return rootElement;
     }
 
+    /** The property's value, or null if the project doesn't set it or sets it empty. Never changes the project. */
+    public static string? GetPropertyOrNull(this ProjectRootElement project, PropertyType propertyType)
+    {
+        var propertyName = propertyType.GetItemName();
+        foreach (var property in project.Properties)
+        {
+            if (property.Name == propertyName && !string.IsNullOrWhiteSpace(property.Value))
+                return property.Value.Trim();
+        }
+
+        return null;
+    }
+
     [return: NotNullIfNotNull(nameof(defaultValue))]
     public static string? GetOrAddProperty(this ProjectRootElement project, PropertyType propertyType, string? defaultValue = null)
     {
@@ -90,16 +103,55 @@ internal static partial class ProjectXml
         var itemGroup = project.AddItemGroup();
         foreach (var use in _defaultUsingStatements)
         {
-            var item = itemGroup.AddItem("Using", use.Name);
-            if (use.Static)
-                item.AddMetadata("Static", "True");
-
-            if (use.Alias != null)
-            {
-                item.AddMetadata("Alias", use.Alias);
-            }
+            itemGroup.AddUsing(use);
         }
     }
+
+    /// <summary>
+    /// Adds the graphics facade aliases of the default usings that a project lacks, next to its
+    /// existing usings. Returns whether any were added.
+    /// </summary>
+    internal static bool AddMissingGraphicsFacadeUsings(this ProjectRootElement project, HashSet<string> existingIncludes)
+    {
+        ProjectItemGroupElement? usingGroup = null;
+        foreach (var item in project.Items)
+        {
+            if (item.ItemType != UsingItemName)
+                continue;
+
+            usingGroup = item.Parent as ProjectItemGroupElement;
+            break;
+        }
+
+        usingGroup ??= project.AddItemGroup();
+
+        var added = false;
+        foreach (var use in _defaultUsingStatements)
+        {
+            if (!use.Name.StartsWith("T3.Graphics", StringComparison.Ordinal) || existingIncludes.Contains(use.Name))
+                continue;
+
+            usingGroup.AddUsing(use);
+            existingIncludes.Add(use.Name);
+            added = true;
+        }
+
+        return added;
+    }
+
+    private static void AddUsing(this ProjectItemGroupElement itemGroup, Using use)
+    {
+        var item = itemGroup.AddItem(UsingItemName, use.Name);
+        if (use.Static)
+            item.AddMetadata("Static", "True");
+
+        if (use.Alias != null)
+        {
+            item.AddMetadata("Alias", use.Alias);
+        }
+    }
+
+    internal const string UsingItemName = "Using";
 
     private static void AddDefaultPropertyGroup(this ProjectRootElement project, string projectNamespace, Guid homeGuid, Guid packageId)
     {
@@ -135,11 +187,50 @@ internal static partial class ProjectXml
         var itemGroup = project.AddItemGroup();
         foreach (var reference in _defaultReferences)
         {
-            var item = itemGroup.AddItem(reference.Type.GetItemName(), reference.Include);
-            foreach (var tag in reference.Tags)
-            {
-                item.AddMetadata(tag.Tag.GetItemName(), tag.Value, tag.AddAsAttribute);
-            }
+            itemGroup.AddReference(reference);
+        }
+    }
+
+    /// <summary>
+    /// Adds the editor assembly references a project lacks, matched by file name because the
+    /// path separator after the assembly path variable differs between platforms. Returns whether
+    /// any were added.
+    /// </summary>
+    internal static bool AddMissingDefaultReferences(this ProjectRootElement project)
+    {
+        var referenceItemName = ItemType.EditorReference.GetItemName();
+        var existingFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ProjectItemGroupElement? referenceGroup = null;
+        foreach (var item in project.Items)
+        {
+            if (item.ItemType != referenceItemName)
+                continue;
+
+            referenceGroup ??= item.Parent as ProjectItemGroupElement;
+            existingFileNames.Add(Path.GetFileName(item.Include.Replace('\\', '/')));
+        }
+
+        referenceGroup ??= project.AddItemGroup();
+
+        var added = false;
+        foreach (var reference in _defaultReferences)
+        {
+            if (existingFileNames.Contains(Path.GetFileName(reference.Include.Replace('\\', '/'))))
+                continue;
+
+            referenceGroup.AddReference(reference);
+            added = true;
+        }
+
+        return added;
+    }
+
+    private static void AddReference(this ProjectItemGroupElement itemGroup, Reference reference)
+    {
+        var item = itemGroup.AddItem(reference.Type.GetItemName(), reference.Include);
+        foreach (var tag in reference.Tags)
+        {
+            item.AddMetadata(tag.Tag.GetItemName(), tag.Value, tag.AddAsAttribute);
         }
     }
 
@@ -171,20 +262,87 @@ internal static partial class ProjectXml
         group.Label = OpPackItemGroupLabel;
     }
 
-    private static void AddOperatorPackageTo(this ProjectRootElement project, string name, string @namespace, Version version, bool resourcesOnly)
+    /// <summary>
+    /// The packages the project declares it depends on, from the items of the OperatorPackages group. They are
+    /// metadata for the editor and the release info, not compile references.
+    /// </summary>
+    internal static List<PackageDependency> GetOperatorPackages(this ProjectRootElement project)
     {
-        // find item group
-        var group = project.ItemGroups.FirstOrDefault(x => x.Label == OpPackItemGroupLabel);
+        var dependencies = new List<PackageDependency>();
+        var itemName = GetItemName(ItemType.OperatorPackage);
+        foreach (var group in project.ItemGroups)
+        {
+            if (group.Label != OpPackItemGroupLabel)
+                continue;
+
+            foreach (var item in group.Items)
+            {
+                if (item.ItemType != itemName || string.IsNullOrWhiteSpace(item.Include))
+                    continue;
+
+                string? versionString = null;
+                string? resourcesOnlyString = null;
+                foreach (var metadata in item.Metadata)
+                {
+                    if (metadata.Name == nameof(OperatorPackageReference.Version))
+                        versionString = metadata.Value;
+                    else if (metadata.Name == nameof(OperatorPackageReference.ResourcesOnly))
+                        resourcesOnlyString = metadata.Value;
+                }
+
+                var version = Version.TryParse(versionString, out var parsed) ? parsed : new Version(0, 0);
+                var resourcesOnly = bool.TryParse(resourcesOnlyString, out var flag) && flag;
+                dependencies.Add(new PackageDependency(item.Include.Trim(), version, resourcesOnly));
+            }
+        }
+
+        return dependencies;
+    }
+
+    /** Replaces the items of the OperatorPackages group, creating the group if the project has none. Does not save. */
+    internal static void SetOperatorPackages(this ProjectRootElement project, IReadOnlyList<PackageDependency> dependencies)
+    {
+        ProjectItemGroupElement? group = null;
+        foreach (var candidate in project.ItemGroups)
+        {
+            if (candidate.Label == OpPackItemGroupLabel)
+            {
+                group = candidate;
+                break;
+            }
+        }
+
         if (group == null)
         {
             group = project.AddItemGroup();
             group.Label = OpPackItemGroupLabel;
         }
 
-        // add item
-        var item = group.AddItem(GetItemName(ItemType.OperatorPackage), name + '.' + @namespace);
-        item.AddMetadata(nameof(OperatorPackageReference.Version), version.ToBasicVersionString(), true);
-        item.AddMetadata(nameof(OperatorPackageReference.ResourcesOnly), resourcesOnly.ToString(), true);
+        group.RemoveAllChildren();
+        var itemName = GetItemName(ItemType.OperatorPackage);
+        foreach (var dependency in dependencies)
+        {
+            var item = group.AddItem(itemName, dependency.Id);
+            item.AddMetadata(nameof(OperatorPackageReference.Version), dependency.MinVersion.ToBasicVersionString(), true);
+            item.AddMetadata(nameof(OperatorPackageReference.ResourcesOnly), dependency.ResourcesOnly.ToString(), true);
+        }
+    }
+
+    /** Removes every definition of the property. Returns true if there was one. Does not save. */
+    internal static bool RemoveProperty(this ProjectRootElement project, PropertyType propertyType)
+    {
+        var propertyName = propertyType.GetItemName();
+        var toRemove = new List<ProjectPropertyElement>();
+        foreach (var property in project.Properties)
+        {
+            if (property.Name == propertyName)
+                toRemove.Add(property);
+        }
+
+        foreach (var property in toRemove)
+            property.Parent.RemoveChild(property);
+
+        return toRemove.Count > 0;
     }
 
     /// <summary>
@@ -233,6 +391,31 @@ internal static partial class ProjectXml
         var path = Path.Combine(projectDirectory, BuildPropsFileName);
         File.WriteAllText(path, BuildOutputPropsContent);
     }
+
+    /// <summary>
+    /// Tells Rider/ReSharper that the Symbols folder only organises files on disk and adds no namespace level,
+    /// so operator namespaces (e.g. <c>Lib.geometry.modify</c>) don't trigger "namespace does not correspond to
+    /// file location". Skipped when the file exists, so a user's own IDE settings survive.
+    /// </summary>
+    internal static void WriteRiderNamespaceSettings(string csprojPath)
+    {
+        var path = csprojPath + ".DotSettings";
+        if (File.Exists(path))
+            return;
+
+        try
+        {
+            File.WriteAllText(path, RiderNamespaceSettingsContent);
+        }
+        catch (Exception e)
+        {
+            Log.Warning($"Couldn't write {path}: {e.Message}");
+        }
+    }
+
+    private static readonly string RiderNamespaceSettingsContent =
+        "<wpf:ResourceDictionary xml:space=\"preserve\" xmlns:x=\"http://schemas.microsoft.com/winfx/2006/xaml\" xmlns:s=\"clr-namespace:System;assembly=mscorlib\" xmlns:ss=\"urn:shemas-jetbrains-com:settings-storage-xaml\" xmlns:wpf=\"http://schemas.microsoft.com/winfx/2006/xaml/presentation\">\n"
+        + $"\t<s:Boolean x:Key=\"/Default/CodeInspection/NamespaceProvider/NamespaceFoldersToSkip/={FileLocations.SymbolsSubfolder.ToLowerInvariant()}/@EntryIndexedValue\">True</s:Boolean></wpf:ResourceDictionary>\n";
 
     internal const string BuildPropsFileName = "Directory.Build.props";
 
@@ -378,7 +561,6 @@ internal static partial class ProjectXml
                     (Type: PropertyType.IsEditorOnly, Value: "false"),
                     (Type: PropertyType.ImplicitUsings, Value: "disabled"),
                     (Type: PropertyType.Deterministic, Value: "true"),
-                    (Type: PropertyType.IsArchived, Value: "false"),
                 }
            .ToFrozenDictionary(keySelector: x => x.Type, elementSelector: x => x.Value);
 
@@ -388,10 +570,8 @@ internal static partial class ProjectXml
         [
             new Reference(type: ItemType.EditorReference, include: "Core.dll", tags: _defaultReferenceTags),
             new Reference(type: ItemType.EditorReference, include: "Logging.dll", tags: _defaultReferenceTags),
-            new Reference(type: ItemType.EditorReference, include: "SharpDX.dll", tags: _defaultReferenceTags),
-            new Reference(type: ItemType.EditorReference, include: "SharpDX.Direct3D11.dll", tags: _defaultReferenceTags),
-            new Reference(type: ItemType.EditorReference, include: "SharpDX.DXGI.dll", tags: _defaultReferenceTags),
-            new Reference(type: ItemType.EditorReference, include: "SharpDX.Direct2D1.dll", tags: _defaultReferenceTags),
+            new Reference(type: ItemType.EditorReference, include: "Graphics.dll", tags: _defaultReferenceTags),
+            new Reference(type: ItemType.EditorReference, include: "Graphics.Compat.dll", tags: _defaultReferenceTags),
         ];
 
     // Note : we are trying to stay platform-agnostic with directories, and so we use unix path separators
@@ -454,37 +634,38 @@ internal static partial class ProjectXml
             new(Name: "T3.Core.Operator.Interfaces"),
             new(Name: "T3.Core.Resource"),
 
-            // SharpDX types
-            new(Name: "SharpDX.Direct3D11.Buffer", Alias: "Buffer"),
-            new(Name: "SharpDX.Direct3D11.ShaderResourceView", Alias: "ShaderResourceView"),
-            new(Name: "SharpDX.Direct3D11.UnorderedAccessView", Alias: "UnorderedAccessView"),
-            new(Name: "SharpDX.Direct3D11.CullMode", Alias: "CullMode"),
-            new(Name: "SharpDX.Direct3D11.FillMode", Alias: "FillMode"),
-            new(Name: "SharpDX.Direct3D11.TextureAddressMode", Alias: "TextureAddressMode"),
-            new(Name: "SharpDX.Direct3D11.Filter", Alias: "Filter"),
-            new(Name: "SharpDX.DXGI.Format", Alias: "Format"),
-            new(Name: "SharpDX.Direct3D11.Texture2DDescription", Alias: "Texture2DDescription"),
-            new(Name: "SharpDX.Direct3D11.Texture3DDescription", Alias: "Texture3DDescription"),
-            new(Name: "SharpDX.Direct3D11.RenderTargetBlendDescription", Alias: "RenderTargetBlendDescription"),
-            new(Name: "SharpDX.Direct3D11.SamplerState", Alias: "SamplerState"),
-            new(Name: "SharpDX.Direct3D11.UnorderedAccessViewBufferFlags", Alias: "UnorderedAccessViewBufferFlags"),
-            new(Name: "SharpDX.Mathematics.Interop.RawRectangle", Alias: "RawRectangle"),
-            new(Name: "SharpDX.Mathematics.Interop.RawViewportF", Alias: "RawViewportF"),
-            new(Name: "SharpDX.Direct3D11.ResourceUsage", Alias: "ResourceUsage"),
-            new(Name: "SharpDX.Direct3D11.ResourceOptionFlags", Alias: "ResourceOptionFlags"),
-            new(Name: "SharpDX.Direct3D11.InputLayout", Alias: "InputLayout"),
-            new(Name: "SharpDX.Direct3D.PrimitiveTopology", Alias: "PrimitiveTopology"),
-            new(Name: "SharpDX.Direct3D11.BlendState", Alias: "BlendState"),
-            new(Name: "SharpDX.Direct3D11.Comparison", Alias: "Comparison"),
-            new(Name: "SharpDX.Direct3D11.BlendOption", Alias: "BlendOption"),
-            new(Name: "SharpDX.Direct3D11.BlendOperation", Alias: "BlendOperation"),
-            new(Name: "SharpDX.Direct3D11.BindFlags", Alias: "BindFlags"),
-            new(Name: "SharpDX.Direct3D11.ColorWriteMaskFlags", Alias: "ColorWriteMaskFlags"),
-            new(Name: "SharpDX.Direct3D11.CpuAccessFlags", Alias: "CpuAccessFlags"),
-            new(Name: "SharpDX.Direct3D11.DepthStencilView", Alias: "DepthStencilView"),
-            new(Name: "SharpDX.Direct3D11.DepthStencilState", Alias: "DepthStencilState"),
-            new(Name: "SharpDX.Direct3D11.RenderTargetView", Alias: "RenderTargetView"),
-            new(Name: "SharpDX.Direct3D11.RasterizerState", Alias: "RasterizerState"),
+            // The graphics facade's types, which replaced SharpDX's
+            new(Name: "T3.Graphics.Compat.Buffer", Alias: "Buffer"),
+            new(Name: "T3.Graphics.Compat.ShaderResourceView", Alias: "ShaderResourceView"),
+            new(Name: "T3.Graphics.Compat.UnorderedAccessView", Alias: "UnorderedAccessView"),
+            new(Name: "T3.Graphics.Compat.CullMode", Alias: "CullMode"),
+            new(Name: "T3.Graphics.Compat.FillMode", Alias: "FillMode"),
+            new(Name: "T3.Graphics.Compat.TextureAddressMode", Alias: "TextureAddressMode"),
+            new(Name: "T3.Graphics.Compat.Filter", Alias: "Filter"),
+            new(Name: "T3.Graphics.Format", Alias: "Format"),
+            new(Name: "T3.Graphics.Compat.Texture2DDescription", Alias: "Texture2DDescription"),
+            new(Name: "T3.Graphics.Compat.Texture3DDescription", Alias: "Texture3DDescription"),
+            new(Name: "T3.Graphics.Compat.RenderTargetBlendDescription", Alias: "RenderTargetBlendDescription"),
+            new(Name: "T3.Graphics.Compat.SamplerState", Alias: "SamplerState"),
+            new(Name: "T3.Graphics.Compat.UnorderedAccessViewBufferFlags", Alias: "UnorderedAccessViewBufferFlags"),
+            new(Name: "T3.Graphics.ScissorRect", Alias: "ScissorRect"),
+            new(Name: "T3.Graphics.Viewport", Alias: "Viewport"),
+            new(Name: "T3.Graphics.Compat.ResourceUsage", Alias: "ResourceUsage"),
+            new(Name: "T3.Graphics.Compat.ResourceOptionFlags", Alias: "ResourceOptionFlags"),
+            new(Name: "T3.Graphics.Compat.InputLayout", Alias: "InputLayout"),
+            new(Name: "T3.Graphics.Compat.PrimitiveTopology", Alias: "PrimitiveTopology"),
+            new(Name: "T3.Graphics.Compat.BlendState", Alias: "BlendState"),
+            new(Name: "T3.Graphics.Compat.StateGroups", Alias: "StateGroups"),
+            new(Name: "T3.Graphics.Compat.Comparison", Alias: "Comparison"),
+            new(Name: "T3.Graphics.Compat.BlendOption", Alias: "BlendOption"),
+            new(Name: "T3.Graphics.Compat.BlendOperation", Alias: "BlendOperation"),
+            new(Name: "T3.Graphics.Compat.BindFlags", Alias: "BindFlags"),
+            new(Name: "T3.Graphics.Compat.ColorWriteMaskFlags", Alias: "ColorWriteMaskFlags"),
+            new(Name: "T3.Graphics.Compat.CpuAccessFlags", Alias: "CpuAccessFlags"),
+            new(Name: "T3.Graphics.Compat.DepthStencilView", Alias: "DepthStencilView"),
+            new(Name: "T3.Graphics.Compat.DepthStencilState", Alias: "DepthStencilState"),
+            new(Name: "T3.Graphics.Compat.RenderTargetView", Alias: "RenderTargetView"),
+            new(Name: "T3.Graphics.Compat.RasterizerState", Alias: "RasterizerState"),
 
             // T3 types
             new(Name: "T3.Core.DataTypes.Point", Alias: "Point"),
@@ -524,6 +705,10 @@ internal enum PropertyType
     OutputPath,
     IsArchived,
     ProjectFormatVersion,
+    TixlExtensionId,
+    Title,
+    Description,
+    PackageLicenseExpression,
 }
 
 internal enum ItemType

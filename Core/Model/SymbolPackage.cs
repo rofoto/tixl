@@ -67,6 +67,13 @@ public abstract partial class SymbolPackage : IResourcePackage
     private static ConcurrentBag<SymbolPackage> _allPackages = [];
     public static IEnumerable<SymbolPackage> AllPackages => _allPackages;
 
+    /// <summary>
+    /// Operators of packages that are deliberately not loaded in this session, such as optional packages an editor
+    /// source build skips. Children using them are still kept in the files, but their absence is expected and only
+    /// logged at debug level. Set before packages load.
+    /// </summary>
+    public static IReadOnlySet<Guid> ExpectedMissingSymbolIds { get; set; } = new HashSet<Guid>();
+
     public string AssetsFolder { get; private set; } = null!;
 
     public IReadOnlyCollection<DependencyCounter> Dependencies => (ReadOnlyCollection<DependencyCounter>)DependencyDict.Values;
@@ -236,25 +243,29 @@ public abstract partial class SymbolPackage : IResourcePackage
             }
         }
 
-        // gather slot changes
-        foreach (var symbol in updatedSymbols)
+        // Type updates rewrite the connections of parent symbols, which may belong to another package loading in parallel.
+        lock (_typeUpdateLock)
         {
-            symbol.UpdateInstanceType(true);
-        }
-
-        // update symbol instances 
-        foreach (var symbol in updatedSymbols)
-        {
-            UpdateSymbolInstances(symbol);
-            SymbolUpdated?.Invoke(symbol);
-        }
-
-        if (SymbolRemoved != null)
-        {
-            // remaining symbols have been removed from the assembly
-            foreach (var symbolId in removedSymbolIds)
+            // gather slot changes
+            foreach (var symbol in updatedSymbols)
             {
-                SymbolRemoved.Invoke(symbolId);
+                symbol.UpdateInstanceType(true);
+            }
+
+            // update symbol instances 
+            foreach (var symbol in updatedSymbols)
+            {
+                UpdateSymbolInstances(symbol);
+                SymbolUpdated?.Invoke(symbol);
+            }
+
+            if (SymbolRemoved != null)
+            {
+                // remaining symbols have been removed from the assembly
+                foreach (var symbolId in removedSymbolIds)
+                {
+                    SymbolRemoved.Invoke(symbolId);
+                }
             }
         }
 
@@ -383,8 +394,8 @@ public abstract partial class SymbolPackage : IResourcePackage
             catch (Exception e)
             {
                 // A single corrupt/unreadable .t3 must not abort loading every project. Skip it — the
-                // symbol goes missing (parents referencing it are protected by
-                // Symbol.HasUnresolvedChildren) and the file is recorded for restore-from-backup.
+                // symbol goes missing (parents referencing it keep those children as
+                // Symbol.UnresolvedChildren) and the file is recorded for restore-from-backup.
                 Log.Error($"Skipping corrupted symbol file '{filePath}': {e.Message}");
                 _corruptedSymbolFiles.Add(filePath);
                 return null;
@@ -432,6 +443,9 @@ public abstract partial class SymbolPackage : IResourcePackage
     public IReadOnlyDictionary<Guid, Symbol> Symbols => SymbolDict;
 
     private readonly ConcurrentBag<string> _corruptedSymbolFiles = new();
+
+    /** Serializes symbol type updates across all packages. */
+    private static readonly object _typeUpdateLock = new();
 
     /// <summary>
     /// Paths of .t3 files that were corrupt/unreadable during the last load and were skipped. When

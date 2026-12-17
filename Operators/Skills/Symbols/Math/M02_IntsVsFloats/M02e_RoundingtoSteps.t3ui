@@ -2,17 +2,20 @@
   "FormatVersion": 3,
   "Id": "988a3a00-0ad6-467c-99a7-cf82a4e7cdf6"/*M02e_RoundingtoSteps*/,
   "Description": "Rounding to Steps",
+  "SymbolTags": "16384",
   "InputUis": [],
   "SymbolChildUis": [
     {
-      "ChildId": "7162d0ee-a5c4-434a-ab0d-92826b4685c2"/*Text*/,
+      "ChildId": "7162d0ee-a5c4-434a-ab0d-92826b4685c2",
+      "SymbolName": "Lib.render.basic.Text",
       "Position": {
         "X": 1366.8816,
         "Y": 1568.3276
       }
     },
     {
-      "ChildId": "d74ab73e-4363-436d-8311-fab64c6cce24"/*Text*/,
+      "ChildId": "d74ab73e-4363-436d-8311-fab64c6cce24",
+      "SymbolName": "Lib.render.basic.Text",
       "SectionId": "bf5c26a5-ae06-4358-bd7a-fbdba14b125d",
       "Position": {
         "X": 1244.7633,
@@ -20,7 +23,8 @@
       }
     },
     {
-      "ChildId": "d785a49b-46ac-426e-b929-80a10914dd8d"/*DrawQuiz*/,
+      "ChildId": "d785a49b-46ac-426e-b929-80a10914dd8d",
+      "SymbolName": "Lib.flow.skillQuest.DrawQuiz",
       "Position": {
         "X": 1693.2708,
         "Y": 1786.6185

@@ -38,10 +38,41 @@ Allocations are acceptable for explicit user-triggered actions.
 
 Apply these rules where they matter — code that actually runs every frame and shows up in a profile. **Don't speculatively micro-optimise** cold paths: precomputed reciprocals (`inv = 1f / x`), hand-unrolled loops, or hoisting obvious divisions out of a small loop often hurt readability for a perf delta nobody will ever notice. Write the division the way you'd describe the math; reach for the optimised form only when a measurement says to.
 
+### Benchmark sanity check
+
+After a change to operator evaluation (slots, dirty flags, `Instance`), the render core, the graphics backends, or
+shaders and operators that most scenes use, run the benchmark suite over the debug bridge (`runBenchmark` with a
+`note` saying what is uncommitted, then poll `getBenchmarkStatus`; see [`DEBUG_PROTOCOL.md`](DEBUG_PROTOCOL.md)).
+The finished status compares the run with the previous one of the same machine and build configuration. Report
+every test marked `Regressed` or `Improved` with its change, and say when `testChanged` is set: then the test's
+operators changed and the numbers aren't comparable. Without an earlier run, run the suite on the unchanged build
+first. Compare Debug with Debug: CPU times differ by about 2.2× between configurations.
+
 ## State and Resource Handling
 - Avoid storing long-lived direct references to instances/resources.
 - Prefer storing and resolving by `Guid`.
 - Be careful with stale references across reloads and graph changes.
+
+### Engine state is typed, not a named context variable
+
+State that operators pass to the ops they evaluate (shadow pass, cube face, motion blur subframe, velocity request,
+camera jitter) lives in `EvaluationContext.RenderPass` (`Core/Rendering/RenderPassState.cs`), set with save/restore
+around the subtree and read in graphs with [GetRenderPassState]. Don't add new string-named context variables
+(`context.IntVariables["__Something"]`) for engine state: the names are invisible, typo-prone and undocumented. Add a
+documented member instead. Named variables stay for user graphs; the ones built-in ops use by convention are listed in
+`.help/docs/advanced/ContextVariables.md`.
+
+### Relationships are stored, not inferred
+
+A link between two entities is data: one stores the other's `Guid`. **Warning sign:** code that decides whether two
+things are connected by comparing their values — equal geometry within a tolerance, matching names, identical paths,
+"the one that happens to sit there". That reads as a link and behaves like one until an unrelated edit changes a value
+and the link silently vanishes, and it can't tell two identical candidates apart.
+
+When you meet this, stop and tell the user before building on it, even if the current task is only a symptom of it. Say
+what is inferred and what would break it, and propose storing the id. Don't patch the symptom by keeping the compared
+values equal. A name match is fine when finding things by name is the documented feature, and a comparison is fine
+as a one-time back-compat step that fills in the stored id.
 
 ### Undo / redo commands
 
@@ -64,6 +95,20 @@ Also:
 - Match existing naming and slot conventions
 - Avoid hidden side effects unless explicitly intended
 
+### Operator parameter layout
+
+Set these in the `.t3ui` (or the editor's parameter settings) when designing an operator:
+
+- **Group related parameters.** Set `GroupTitle` ("Display as: Start with group") on the first parameter of each group once an operator has more than a handful, for example `Occlusion`, `Ray Tracing`, `Temporal Accumulation`. Keep required inputs ungrouped at the top.
+- **Give numeric parameters a reasonable `Min` and `Max`.** The range drives the virtual slider and the drag speed, so it should span the values people actually use, not everything that is technically valid.
+- **Clamp only real limits.** `ClampMin` / `ClampMax` are for values that break or lose their meaning outside the range, such as a negative radius or a blend factor above 1. Leave the other end open where larger values remain useful.
+- **Show an enum as a segmented switch only where seeing the options helps.** `"DisplayAs": "SegmentedSwitch"` puts every option side by side. That surfaces the choice, but every switch makes the parameter list busier, so it is the exception:
+  - *Only if* the enum has at most 4 short options, is a fixed list (not a shared, growing enum like `BlendModes` or texture formats), and is not a flag enum. Too-wide switches fall back to a dropdown on their own.
+  - *Use it for* a mode switch that changes how the operator works or which other parameters matter (`MapPointAttributes.InputMode`, `RepeatAtPoints.CombineMode`, `VolumeShape`), or the primary choice of a small operator whose options explain themselves (`TorusSDF.Axis`, `RepeatAxis.Axis`).
+  - *Keep a dropdown for* settings that are set once and forgotten (`FillMode`, `Shading`, `CullMode`, `ShowGizmo`), and for options whose labels mean nothing without the docs (`AllowSpeedFactor`: `FactorA` / `FactorB`).
+  - *At most one or two per operator.* A switch helps only while it stands out; if more qualify, keep the mode switch.
+  - *Decide per enum family, not per operator.* The `None / F1 / F2` attribute selectors (`StrengthFactor`, `ScaleFactor`, …) are segmented everywhere, because showing F1 and F2 teaches point attributes. They count toward the budget.
+
 ### Operators vs. helper classes in an operator package
 
 The loader identifies operators **by type, not by folder**: a class is an operator iff it derives
@@ -78,6 +123,14 @@ placement is a packaging convention:
   other file and need no registration.
 - A helper used by exactly one operator stays a nested private class of that operator.
 
+### Extensions (optional operator packages)
+
+Operators with a licence that isn't MIT-compatible, large libraries or models, one-platform or special-hardware
+needs, or a niche domain belong in an **extension**: a package under `Operators/<Name>/` with
+`<TixlDistribution>Optional</TixlDistribution>`, which users install from Settings → Extensions and source builds
+skip unless `TIXL_DEBUG_EXTENSIONS` names it. Creating one, and splitting a large contribution into reviewable pull
+requests, follows [`EXTENSIONS.md`](EXTENSIONS.md). An extension never changes code outside its own folder.
+
 ### Operator descriptions
 
 An operator's Description lives in its `.t3ui` and is the source for both the editor's help panel and the
@@ -88,6 +141,11 @@ The one hard constraint is **the editor must not be running with that symbol loa
 hand-edited** — it holds symbols in memory and rewrites the `.t3ui` on save, silently discarding on-disk
 changes. So close the editor first, or restart it right after the edit and before anything that could trigger
 a save. The same applies to any other hand-edit of `.t3` / `.t3ui` / operator `.csproj` files.
+
+**Write hand-edited `.t3ui` entries the way the editor saves them**, or the editor's next save reorders the file and
+buries the real change in a noisy diff. `InputUis` are sorted by `InputId` (ascending Guid string, not parameter order):
+insert a new entry at its sorted position rather than appending it. Inside an entry, keep the field order the
+existing entries use (e.g. `Min`, `Max`, `Scale`, `ClampMin`).
 
 Follow the description conventions from the wiki
 ([dev.OperatorConventions](https://github.com/tixl3d/tixl/wiki/dev.OperatorConventions)):
@@ -108,15 +166,18 @@ Follow the description conventions from the wiki
 - Prefix private fields with `_`
 - Prefer slightly longer, descriptive names when clarity improves (e.g. `faceIndex` over `i`)
 - When separating concerns, consider splitting pure data/state from drawing/IO into distinct classes (`RollingMetric` + `MetricGraphView` is a reference example). Useful when the data class has non-editor consumers, but don't force it when there's only one caller.
+- **Group a crowded namespace before adding to it.** Splitting a feature into small classes is welcome, but a folder like `Core/Audio` with 30+ files needs sub-folders per concern (`Core/Audio/Timing/` for beat tracking and tempo), each with its own namespace. When a change adds two or more related classes to a flat folder, create the sub-namespace and move the existing siblings of that concern along.
 
 ## Comments
 
 Comments live forever. They must earn their place. Anyone reading the file six months from now should still benefit from every line of comment in it.
 
 - **No session context in source.** Do not reference Sentry issue IDs (`see Sentry TOOLL3-XYZ`), plan filenames (`see Plan_FooBar.md Phase 2`), commit titles, dates, or "this fix / the previous commit." Those belong in commit messages and plan files, not in code. A reader without the conversation has no use for them — they're noise that erodes signal.
+- **Name from the description.** Before naming a field, constant or method, write the one sentence a reader would need about it, then make the name say that sentence: "how many bars the tempo is averaged over" is `MaxBarsAveragedForTempo`, not `IntervalCapacity`. A comment must never repeat an identifier or restate the name; if a name needs one, rename instead. Names are as short as possible and as long as necessary: `DefaultBpm` and `MinBarDurationSec` are complete, `TempoTrimPerBarOfError` earns its length, `MaxCorrectionSpeedRelativeToTempo` does not. Suffix seconds with `Sec`, not `S`.
 - **Comment why, not what.** If the code says `DataBuffers?.Dispose()`, explain *why* `DataBuffers` can be null in this branch — don't explain what `?.` does.
 - **One short line beats a paragraph.** `// MidiIn callbacks fire on per-device threads; serialize writes here.` is more useful than a five-line block restating the same. **Cap inline comments at ~2 lines.** A longer block enumerating every reason/edge case/alternative (e.g. "case-insensitive because X… strip by length not Replace because Y… which would also Z…") is a smell — keep the single most important *why* and drop the rest, or move it to xmldoc. If you find yourself writing a third sentence, ask whether the function name or xmldoc should carry it instead.
 - **No procedural narration.** "Register X as the very first thing because if we don't, Y will happen later" — drop. The order of statements is visible; the *reason ordering matters* is the only useful note, and it can be one line.
+- **Notes on members are doc comments, not `//` lines.** A `//` line above a field is invisible on hover; a doc comment shows. For private members (constants, fields, methods) the terse form `/** one line */` is enough (no `<summary>` tag needed for the IDE); public and internal API keeps `/// <summary>`. Reserve `//` for notes inside method bodies.
 - **xmldoc is for API contracts.** Use `<summary>` to describe what a member does and when callers should use it. Don't journal bugs of the day or fix history there.
 - **Preserve good existing comments.** Architectural notes, non-obvious invariants, "this looks wrong but it's correct because X" — leave them. The rule is about *not adding* noise, not about scrubbing the file.
 
@@ -176,6 +237,48 @@ TiXL's editor is Dear ImGui plus custom widgets, rendered every frame at the out
 - On the MagGraph canvas or any zoomable surface, combine factors in this order: `value / T3Ui.UiScaleFactor * CanvasScale` — UI-scale first, then canvas zoom.
 - Threshold-cull expensive detail at low zoom. MagGraph skips labels below `CanvasScale 0.25f`, thumbnails below `0.2f`, etc.
 
+### Vertical alignment on a line or row
+
+Items that share a line drift vertically unless they are aligned on purpose, and the maintainer spots it at once.
+Check every line that mixes widgets, text, fonts or icons:
+
+- After `ImGui.SameLine()` the cursor sits at the top of the line, without frame padding. Text next to a framed
+  widget (button, input, combo) needs `ImGui.AlignTextToFramePadding()` first.
+- Widgets that center their own label in the frame height (the `FormInputs` checkbox) need text that follows them
+  placed on that label's baseline.
+- Text in a different font on the same line is aligned by **baseline**, not by top or center:
+  `top = otherTop + otherFont.Ascent - font.Ascent` (see `GraphTitleAndBreadCrumbs`).
+- In draw-list rows of fixed height, center icons with `(rowHeight - Icons.FontSize) / 2` and text with
+  `(rowHeight - font.FontSize) / 2`, then floor. For lists, reuse `FormInputs.ListRowHeight` and
+  `FormInputs.DrawListRowBackground` (Output Setup patch table, Project Properties dependencies).
+
+### Pixel alignment
+
+**Anything with straight, axis-aligned edges is drawn on whole pixels.** Rectangles, their strokes, grids,
+guides and square drag handles. A rect at a fractional position renders as two grey rows instead of one crisp
+line, which reads as sloppy work — the maintainer notices it immediately. Free-angle lines (connections,
+traced outlines), circular handles and point markers are the exception: they rely on antialiasing, and snapping
+would make them wobble as the view moves.
+
+The half-pixel rule is the part that gets this wrong, in both directions:
+
+- `AddRect` and `AddLine` **already shift their input by half a pixel** before stroking. Hand them whole
+  numbers and an odd stroke width lands on exactly one pixel. Adding another half puts it back on the boundary
+  between two.
+- `AddRectFilled` and `AddPolyline` **do not shift**. Their callers add the half themselves — that is what
+  `GraphConnectionDrawer` does to keep connections crisp.
+- An **even** stroke width is centred on a pixel boundary, an **odd** one on a pixel centre. So the adjustment
+  depends on the width, and a blanket `+0.5` cannot be right for both.
+- Stroke widths must be whole pixels too: round after applying `T3Ui.UiScaleFactor`, minimum 1.
+- ImGui spreads an antialiasing fringe to either side of every stroke, so even a perfectly placed 1px line
+  stays soft. Clear `ImDrawListFlags.AntiAliasedLines` for the draw and restore the flags afterwards — but
+  leave it on for rounded corners, whose arcs turn into visible steps without it.
+
+`Editor/Gui/Windows/OutputSetup/SetupStrokes.cs` implements all of this; reuse it (or copy its approach)
+rather than hand-rolling offsets. It also carries the stroke convention used on canvases: a **frame** sits
+outside the content it frames (2px, 3px when selected), a stroke around content *inside* content — a slice, a
+patch — sits inside its own rect (1px, 2px when selected), so the two never overlap.
+
 ### Fonts
 - Only use values from the `Fonts` enum (`FontNormal`, `FontSmall`, `FontBold`, `FontLarge`). Target mix: Normal ~70 %, Small ~20 %, Bold ~5 %, Large <2 %.
 - If you change `Fonts.*.Scale` for a local effect, reset it to `1` before returning from the draw method — the scale leaks into sibling draws otherwise.
@@ -184,7 +287,8 @@ TiXL's editor is Dear ImGui plus custom widgets, rendered every frame at the out
 - Prefer a single draw list. Z-order is controlled by call sequence, not ImGui channels.
 - Only split the draw list (channels) when overlapping elements need independent z-order *and* the top one must receive clicks. Merge immediately after — extra channels cost draw calls.
 - For overlapping clickable elements, emit the topmost `InvisibleButton` last so it wins the hit test. If that is not feasible, split channels.
-- Avoid excessive `PushClipRect` — each clip region adds draw calls. Clip only when drawn content would genuinely overflow.
+- Avoid excessive `PushClipRect` — ImGui starts a new draw command whenever the clip rect changes, so a clip in a list row adds about two draw calls per row. Clip only when drawn content would genuinely overflow: for text, compare `CalcTextSize` against the available width and push the clip only for that case (see `VariationPicker.DrawRow`).
+- A clip rect can hide a layout bug. ImGui font sizes are line heights, and Inter's is about 1.21× its em size, so stacked text needs more room than the nominal sizes suggest. Size stacks from `Fonts.*.FontSize`.
 
 ### Prefer existing helpers over hand-rolled ImGui
 
@@ -241,6 +345,16 @@ from the theme: wrong padding, no checkmark column, mismatched fonts).
   callback as a **static method group**, not a lambda, whenever the menu body
   reads only static state — a capturing lambda allocates a closure each frame.
   Reach for a lambda only when the menu genuinely needs per-instance locals.
+
+### User-facing terms: project, composition, package
+
+- **Project** is what users have: a folder of operators and assets in the project list. Say "project" in UI text,
+  help and tooltips.
+- **Package** and **extension** are integration details. Use them only where a project is shared or installed as an
+  extension (Share Project, Settings > Extensions, the registry), never for everyday project features.
+- **Composition** is the operator a graph is showing. Settings stored on it (BPM, soundtrack, recording, export) are
+  *Composition Settings*, not project settings. Code names follow the same split (`CompositionSettings`,
+  `EditableSymbolProject`); `SymbolPackage` stays the internal base type.
 
 ### Menu and command labels
 
@@ -344,8 +458,12 @@ later.
 
 ## Documentation and Manual Tests
 
-- **User-facing docs live in `.help/`** and publish to `tixl.app/help/`. Developer / contributor topics stay on the GitHub wiki. Don't mix the two. See `.help/STYLE.md` for writing conventions and `.agentic/Plans/Plan_UpdateHelp.md` for the overall docs plan.
-- When shipping a user-visible UI or behavior change, update the matching page under `.help/` in the same PR. If no suitable page exists, add one under the best-fitting section (`getting-started/`, `install/`, `using/`, `advanced/`, `contributing/`), or flag it in `Plan_UpdateHelp.md`.
+- **User-facing docs live in `.help/`** and publish to `tixl.app/help/`. Developer / contributor topics stay on the GitHub wiki. Don't mix the two. See `.help/STYLE.md` for writing conventions and `.agentic/Plans/archive/Plan_UpdateHelp.md` for the overall docs plan.
+- When shipping a user-visible UI or behavior change, update the matching page under `.help/` in the same PR. If no suitable page exists, add one under the best-fitting section (`getting-started/`, `install/`, `using/`, `advanced/`, `contributing/`), or call out the gap in the PR description.
+- **Keep the release notes current.** Every user-visible change adds an entry to the release notes of the upcoming version (`.help/release-notes/v<major.minor>.md`) in the same PR. Default to one short, concise bullet in the fitting section (`Other UI Improvements`, `Fixes`, ...) — what changed for the user, not how it was built. Only a major feature or a new concept users must learn (e.g. a new parameter type) justifies its own chapter.
+- **Check the help before a version tag is pushed.** The site deploys only once a night, from the nightly workflow, so a broken build goes unnoticed until then. Before a release (`v4.4.0.x`):
+  - Build it locally: `pip install -r .help/requirements-docs.txt`, then `mkdocs build -f .help/mkdocs.yml`. The config is strict, so the build must finish without a single warning; broken links and missing images count.
+  - Check consistency: the generated operator pages and `docs/operators/index.json` list only operators that are tracked in the repo, the release notes of the version are current, and every new page and image is tracked by git. An ignore rule can hide a folder (`[Oo]bj/` hid an `obj` namespace), which builds locally and fails on the server.
 - **Manual test sets live in `.tests-manual/`.** User-visible UI or behavior changes must also extend or add a test set in the same PR. New sets must include `added:` (ISO date) and `added-in-version:` (TiXL `major.minor`) in their frontmatter — the in-editor runner sorts by recency on these. Feature plans under `.agentic/Plans/` link to their test set instead of duplicating the steps. Stale tests are removed with the feature they covered. See `.tests-manual/README.md` for the file format. The in-editor runner is the **Guided Feature Tests** window.
 - **Capture informal knowledge.** When the user explains something, shares a Discord thread, describes how they answered someone's question, or shows a meet-up clip — ask whether it belongs in `.help/`. If it's broadly useful, offer to draft a paragraph or a page from it. Hand-authored source material (video scripts, drafts) lives in `.help/.src/`; regenerable machine output (e.g. meet-up video transcripts, extracted audio) lives in `.help/.tmp/` (git-ignored). Neither is published.
 
@@ -405,6 +523,7 @@ Log.Debug("SwiftCam: pre-loading native DLL");
 **Use `Log.Warning` for user-actionable problems** (failed Open, disconnects, frame timeouts, unrecoverable state) and `Log.Debug` for one-time lifecycle traces (start/stop, first frame, reconnect triggered). High-frequency or per-frame trace probes belong behind a `LogMessages` (or equivalent) input toggle — default off — so the log stays readable in steady state.
 
 ## Review and Quality Expectations
+- **Feature reviews follow `.agentic/Reviews/FEATURE_REVIEW.md`** — four lenses (elegance, naming, robustness, realtime performance), ranked findings with file:line, fixes only on request. Agent-specific wrappers (e.g. `.claude/skills/review-tixl-feature`) must only point at that file, never duplicate it.
 - Point out obvious problems, misleading code, incorrect implementations, and typos
 - Fix spelling mistakes in touched comments on the fly
 - Add parameter documentation only when parameter purpose is not obvious from the name
@@ -507,6 +626,18 @@ When a major feature wraps — the last planned phase ships, or the user signals
 
 The point isn't to slip more work into the current PR — it's to make decisions visible. Often the user will defer all of them and that's fine. But not surfacing them at the natural breakpoint means each one resurfaces later as friction.
 
+## Cross-Platform Changes
+
+TiXL runs on Windows (D3D11 or Vulkan), Linux and macOS (Vulkan). A change that works on the machine it was written on can fail on the others. Before reporting done, check whether the change touches anything platform-specific:
+
+- native libraries: names, extensions, folder layout, exported symbols (C++ manglings differ between MSVC and Itanium)
+- processes, shells, environment variables and executable names (`.exe`)
+- file paths: separators, case sensitivity, path length, user and cache folders
+- graphics backend: D3D11 versus Vulkan, shader compiler (FXC versus Slang)
+- OS-only APIs: WinForms, Win32, `System.Drawing`, and the installers and packaging
+
+If it does, verify each platform with what is at hand without running it there. For example, inspect the official release artifacts (`objdump -p` for a PE DLL's exports, the export trie for a Mach-O dylib), read the installer scripts, or check the code that picks the backend. Then **warn explicitly**: list which platforms are verified, how, and what still needs a run on real hardware. Never imply that something works on a platform no one has checked.
+
 ## Change Workflow
 ### Before editing
 1. Check whether the target code runs every frame
@@ -524,6 +655,10 @@ The point isn't to slip more work into the current PR — it's to make decisions
 2. Verify no obvious regressions in hot paths
 3. Call out assumptions and risks
 
+### Commit messages
+- Start with an area prefix as in `git log` (`ui:`, `ops:`, `render:`, `vulkan:`), then a short imperative summary.
+- No `Co-Authored-By` or other agent attribution trailers, in commit messages or in code.
+
 ## Review Checklist
 - [ ] No new allocations or LINQ in per-frame paths
 - [ ] No new long-lived direct references where `Guid` should be used
@@ -531,6 +666,7 @@ The point isn't to slip more work into the current PR — it's to make decisions
 - [ ] Style rules above are followed
 - [ ] Diff remains focused and minimal
 - [ ] Any frame-time/UI-responsiveness risk is explicitly mentioned
+- [ ] Platform-specific code (native libs, paths, processes, backend) is checked for Windows, Linux and macOS, with anything unverified stated
 
 ## Communication Expectations
 When reporting changes:

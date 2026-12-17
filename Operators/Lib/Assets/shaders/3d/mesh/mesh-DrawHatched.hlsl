@@ -84,7 +84,7 @@ psInput vsMain(uint id: SV_VertexID)
     TBN = mul(TBN, (float3x3)ObjectToWorld);
     output.tbnToWorld = TBN;
 
-    output.worldPosition =  mul(posInObject, ObjectToWorld); 
+    output.worldPosition =  mul(posInObject, ObjectToWorld).xyz; 
 
     // Fog
     if(FogDistance > 0) 
@@ -102,7 +102,13 @@ psInput vsMain(uint id: SV_VertexID)
 //
 // based on https://github.com/Nadrin/PBR/blob/master/data/shaders/hlsl/pbr.hlsl
 
-float4 psMain(psInput pin) : SV_TARGET
+struct psOutput
+{
+    float4 Color : SV_Target0;
+    float4 Normal : SV_Target1;
+};
+
+psOutput psMain(psInput pin, bool isFrontFace : SV_IsFrontFace)
 {
     // Sample input textures to get shading model params.
     float4 albedo = BaseColorMap.Sample(texSampler, pin.texCoord);
@@ -112,7 +118,7 @@ float4 psMain(psInput pin) : SV_TARGET
     float roughness = 1;//roughnessSpecularMetallic.x + Roughness;
 
     // Outgoing light direction (vector from world-space fragment position to the "eye").
-    float3 eyePosition =  mul( float4(0,0,0,1), CameraToWorld);
+    float3 eyePosition =  mul( float4(0,0,0,1), CameraToWorld).xyz;
     float3 Lo = normalize(eyePosition - pin.worldPosition);
 
     // Get current fragment's normal and transform to world space.
@@ -122,6 +128,10 @@ float4 psMain(psInput pin) : SV_TARGET
      
     float3 randFaceOffset = hash31((float)pin.faceid);// * RandomFaceOffset;
     float3 N = Norg;// + randFaceOffset;
+
+    // Back faces of geometry drawn without culling need the normal facing the viewer.
+    if (!isFrontFace)
+        N = -N;
     
     
     // Angle between surface normal and outgoing light direction.
@@ -131,7 +141,7 @@ float4 psMain(psInput pin) : SV_TARGET
     float3 Lr = 2.0 * cosLo * N - Lo;
 
     // Fresnel reflectance at normal incidence (for metals use albedo color).
-    float3 F0 = lerp(Fdielectric, albedo, metalness);
+    float3 F0 = lerp(Fdielectric, albedo, metalness).xyz;
 
     // Direct lighting calculation for analytical lights.
     float3 directLighting = 0.0;
@@ -140,7 +150,7 @@ float4 psMain(psInput pin) : SV_TARGET
         float3 Li =   Lights[i].position - pin.worldPosition; //- Lights[i].direction;
         float distance = length(Li);
         float intensity = Lights[i].intensity / (pow(distance/Lights[i].range, Lights[i].decay) + 1);
-        float3 Lradiance = Lights[i].color * intensity; //Lights[i].radiance;
+        float3 Lradiance = (Lights[i].color * intensity).xyz; //Lights[i].radiance;
 
         // Half-vector between Li and Lo.
         float3 Lh = normalize(Li + Lo);
@@ -179,7 +189,7 @@ float4 psMain(psInput pin) : SV_TARGET
     // Rotate
     float3 p = pin.pixelPosition.xyz;// + float3(0.5, -0.5, 0);
     
-    float brightness = (directLighting.r + directLighting.g+ directLighting.b)/3 + randFaceOffset * RandomFaceLighting;
+    float brightness = (directLighting.r + directLighting.g+ directLighting.b)/3 + randFaceOffset.x * RandomFaceLighting;
     brightness = lerp(brightness , (FogColor.r + FogColor.g + FogColor.b)/3, pin.fog);
 
     //float followSurfaceAngle = atan2(Norg.x, 1) * (FollowSurface * PI/ 180);
@@ -198,7 +208,10 @@ float4 psMain(psInput pin) : SV_TARGET
     );
 
     float4 shadingOffset = ShadingGradient.Sample(texSampler, float2(brightness, 0));
-    float hatch = saturate( (sin(p.x / (LineWidth * RequestedResolutionHeight / 500 /  (2 * PI))) + (shadingOffset * 3 -1)) * 1);
-    return lerp(BackgroundColor, ForegroundColor, hatch);
+    float hatch = saturate( (sin(p.x / (LineWidth * RequestedResolutionHeight / 500 /  (2 * PI))) + (shadingOffset.x * 3 -1)) * 1);
+    psOutput output;
+    output.Color = lerp(BackgroundColor, ForegroundColor, hatch);
+    output.Normal = float4(N, 1);
+    return output;
     //return float4(hatch.xxx,1);
 }

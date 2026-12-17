@@ -36,7 +36,7 @@ internal sealed class RadialGradient : Instance<RadialGradient>
         public readonly InputSlot<bool> PolarOrientation = new InputSlot<bool>();
 
         [Input(Guid = "5e93ba7d-a33d-4574-a438-a13c03361c29")]
-        public readonly InputSlot<System.Numerics.Vector2> BiasAndGain = new InputSlot<System.Numerics.Vector2>();
+        public readonly InputSlot<System.Numerics.Vector2> GainAndBias = new InputSlot<System.Numerics.Vector2>();
 
         [Input(Guid = "f22859b1-044b-44c7-8953-ea0f9cee36e8")]
         public readonly InputSlot<float> Noise = new InputSlot<float>();
@@ -48,7 +48,7 @@ internal sealed class RadialGradient : Instance<RadialGradient>
         public readonly InputSlot<T3.Core.DataTypes.Vector.Int2> Resolution = new InputSlot<T3.Core.DataTypes.Vector.Int2>();
 
         [Input(Guid = "93dd184b-8809-4746-8544-41abde6635a3")]
-        public readonly InputSlot<SharpDX.DXGI.Format> TextureFormat = new InputSlot<SharpDX.DXGI.Format>();
+        public readonly InputSlot<T3.Graphics.Format> TextureFormat = new InputSlot<T3.Graphics.Format>();
 
         [Input(Guid = "9c89bace-879f-40c1-9ee6-6924860f9424")]
         public readonly InputSlot<bool> GenerateMipMaps = new InputSlot<bool>();

@@ -1,3 +1,4 @@
+using T3.Core.Animation;
 using T3.Core.Utils;
 
 namespace Lib.numbers.floats.process;
@@ -25,11 +26,15 @@ internal sealed class DampPeakDecay : Instance<DampPeakDecay>
             return;
         }
 
+        // A repeat of this frame (motion blur sample, cube face) must not advance the state again.
+        if (context.RenderPass.IsRepeatOfFrame)
+            return;
+
         _lastEvalTime = runTime;
 
         var value = Value.GetValue(context);
         _dampedValue = _dampedValue > value
-                           ? MathUtils.Lerp(_dampedValue, value, Decay.GetValue(context))
+                           ? MathUtils.Lerp(_dampedValue, value, MathUtils.BlendForFrame(Decay.GetValue(context), Playback.LastFrameDuration))
                            : value;
 
 

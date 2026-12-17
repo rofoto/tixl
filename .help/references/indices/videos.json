@@ -160,7 +160,7 @@
       "duration": "0:06:42",
       "summary": "A tip walkthrough explaining why all time in Tooll runs in bars rather than seconds, how to add a soundtrack to a project and dial in its BPM rate so procedural animation stays synced.",
       "focusesOn": [
-        "ui:ProjectSettings"
+        "ui:CompositionSettings"
       ],
       "url": "https://www.youtube.com/watch?v=AMHE-paaFWE"
     },
@@ -338,6 +338,16 @@
       "url": "https://www.youtube.com/watch?v=fFpMpa7qTB4"
     },
     {
+      "id": "fMkOIUdJNaQ",
+      "type": "meetup",
+      "date": "2026-10-19",
+      "title": "\"TiXL Meetup 2026-10-19 — The Vulkan Build on Mac, MIDI Aliases, Documentation and SkillQuest Authoring\"",
+      "duration": "2:22:08",
+      "summary": "A shorter meet-up opening on the cross-platform 4.4 preview — Vulkan and SDL instead of DirectX and WinForms, run live on a MacBook Air — with a MIDI device-alias feature, practical answers on throttling and frame-rate-independent particle emission, and a look under the hood at frame timing, slang/SPIR-V and the visual test suite. The second half is a long discussion of documentation and how to contribute, followed by a walkthrough of authoring SkillQuest levels: tour points, snapshot-protected solutions, linking levels from operator docs, and sharing a project as a package.",
+      "focusesOn": [],
+      "url": "https://www.youtube.com/watch?v=fMkOIUdJNaQ"
+    },
+    {
       "id": "GF0wWpNWkVs",
       "type": "meetup",
       "date": "2026-02-24",
@@ -383,6 +393,16 @@
       "url": "https://www.youtube.com/watch?v=IJLvPtz0qTg"
     },
     {
+      "id": "InYRdFAZBm8",
+      "type": "meetup",
+      "date": "2026-10-05",
+      "title": "\"TiXL Meetup 2026-10-05 — The Linux/Vulkan Port, Time & Beat Sync, and a Deep Projection-Mapping Walkthrough\"",
+      "duration": "4:23:08",
+      "summary": "A long meet-up built around the Linux port: how DirectX/SharpDX and WinForms were swapped for a thin Vulkan facade and SDL, why existing HLSL shaders survived the move, and a live demo of the editor running natively on Arch. The second half is dense community Q&A — how time, bars and external MIDI/Ableton clocks actually work, why an inverse-switch \"route node\" doesn't fit the pull-based evaluation model, reading the performance numbers, render-target and resolution economics, a full photo-based projector calibration walked through with a user, and a closing discovery of screen-space derivatives for anti-aliasing field edges in a custom shader.",
+      "focusesOn": [],
+      "url": "https://www.youtube.com/watch?v=InYRdFAZBm8"
+    },
+    {
       "id": "J2Rqx3szSus",
       "type": "tutorial",
       "date": "2022-07-19",
@@ -414,6 +434,16 @@
       "summary": "A long developer meet-up walking through the new per-parameter snapshot control, the FFmpeg-based video/audio/MIDI-recording clip system, guided feature tests, and a deep dive into driving DMX/Artnet moving-head lights from points.",
       "focusesOn": [],
       "url": "https://www.youtube.com/watch?v=Kg5UcJJWt80"
+    },
+    {
+      "id": "Lbgxw2cNAB0",
+      "type": "meetup",
+      "date": "2026-09-21",
+      "title": "\"TiXL Meetup 2026-09-21 — The New Output System, Photo-Based Projector Calibration and Building a Field-Driven Compute Shader Op\"",
+      "duration": "3:58:08",
+      "summary": "A long, loose meet-up that starts with a walkthrough of the new output system: central outputs bound to displays, slices, physical-space surfaces, straightening a reference photo, calibrating a projector from reference points, floor plans with pixel maps for an immersive venue, and the new ML beat-detection model. The second half is community Q&A: planning a field-driven quadtree subdivision effect, dissecting a compute-shader point operator as a template for your own, fixing broken mesh tangents in a custom vertex shader, and a blend-able RepeatAtPoints variant.",
+      "focusesOn": [],
+      "url": "https://www.youtube.com/watch?v=Lbgxw2cNAB0"
     },
     {
       "id": "LI5Pq5H9HFU",
@@ -492,6 +522,16 @@
       "summary": "A live meet-up that rebuilds a viewer's water/particle scene from scratch, then dives deep into wrapping graphs into operators, time clips and time-remapping, the pull-based evaluation model, an SDF-driven fog scene with color grading, particle factor remapping, and a long open design discussion about multi-channel audio routing.",
       "focusesOn": [],
       "url": "https://www.youtube.com/watch?v=Mqi2mEyd4jQ"
+    },
+    {
+      "id": "MveQVWb1qsM",
+      "type": "meetup",
+      "date": "2026-09-07",
+      "title": "\"TiXL Meetup 2026-09-07 — Geometry Nodes Preview, Output Management Board, Supercluster Demo Walkthrough and MIDI Clip Data\"",
+      "duration": "3:56:57",
+      "summary": "A long meet-up. It opens with a first look at the CPU geometry-node system coming in 4.3 (Voronoi fracture, bevel, C# deferred scalar functions, chunk drawing) and the output-management board being rebuilt (reference-image straightening, surfaces, slices, projector calibration). Then come demo walkthroughs: a feedback/attractor Evoke entry, and a long tour of the Supercluster demo project covering timeline clips, dope-sheet auto-pin, a letterbox via SliceViewPort, camera shake, player export and a sprite-text bug hunt. Community members show laser output, AI nodes and mesh-to-SDF, and it closes on how to get pitch and velocity out of loaded MIDI clips.",
+      "focusesOn": [],
+      "url": "https://www.youtube.com/watch?v=MveQVWb1qsM"
     },
     {
       "id": "o-Ojg_LOi4k",
@@ -614,6 +654,16 @@
       "summary": "Silent demo clip of the SoftTransformPoints effect — no narration, so no operator mentions could be transcribed.",
       "focusesOn": [],
       "url": "https://www.youtube.com/watch?v=U892v26VxTg"
+    },
+    {
+      "id": "uYM4_JwIMfc",
+      "type": "meetup",
+      "date": "2026-11-30",
+      "title": "\"TiXL Meetup 2026-11-30 — Reworked Geometry Ops, Context-Driven Lights & Reflections, and Extensions\"",
+      "duration": "3:34:28",
+      "summary": "A v4.4-preview meet-up that opens with the reworked CPU geometry operators — domains, attributes, curve booleans, extrusion, Voronoi fracture and mesh chunks — then shows the new render stack where lights, shadows, materials and screen-space reflections are inferred from the evaluation context, how raymarched fields carry materials and UVs, and a long Q&A on masks, feedback on video, scene switching performance and custom pixel shaders. The last hour covers the new extension system (smaller installer, optional NDI/MediaPipe, hosting your own registry entry) and community demos of physics, laser output and synchronized multi-machine playback.",
+      "focusesOn": [],
+      "url": "https://www.youtube.com/watch?v=uYM4_JwIMfc"
     },
     {
       "id": "VNC-zr-JOjQ",

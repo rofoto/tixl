@@ -1,7 +1,7 @@
 {
   "FormatVersion": 3,
   "Id": "836f211f-b387-417c-8316-658e0dc6e117"/*DrawLines*/,
-  "Description": "Draws a point buffer as lines. The lines will be aligned to the camera, but their width will shrink with distance to the camera. You can override this with the ScaleWithDistance parameter. We use the point’s W attribute as a scale factor for the line width. If the W attribute of a point is NaN (Not a Number), that point is not being drawn and acts as a separator between the adjacent line segments. This allows a point buffer to contain multiple disconnected line segments.\nDrawLines ignores the orientation defined by the points. Consider using [DrawRibbons] if you need consistent orientation.\n\n## Some caveats\n\nLong line segments that intersect the camera plane (i.e., one point is in front of the camera and the other behind the camera) will not be rendered correctly. Please consider using [DrawRaypoints] for this.\n\n## Performance considerations:\n\nDrawing lines is fast. Depending on your graphics card, you can draw millions of lines per frame. Performance will be impacted by the length of your lines rather than the point count. This is directly related to your render target’s resolution and multi-sampling level (MSAA).",
+  "Description": "Draws a point buffer as camera-facing lines connecting consecutive points.\n\nThe line width is LineWidth multiplied by each point's Scale.x and optionally its F1 or F2 attribute (see WidthFactor). Separator points (with NaN scale) split the buffer into multiple disconnected lines. The orientation of the points is ignored; use [DrawRibbons] or [DrawTubes] for oriented or 3D lines.\n\nLong segments that intersect the camera plane (one point in front of and one behind the camera) are not rendered correctly; use [DrawRayLines] for these.\n\nDrawing lines is fast: depending on the graphics card, millions of segments per frame are possible. Performance depends more on the screen area covered by the lines (render resolution and MSAA) than on the point count.\n\nSee also: [DrawClosedLines], [DrawLinesBuildup], [DrawPoints]\nAlso check out the [HowToUsePoints] tutorial.",
   "SymbolTags": "1",
   "InputUis": [
     {
@@ -9,27 +9,31 @@
       "Position": {
         "X": 630.759,
         "Y": 220.82883
-      }
+      },
+      "Description": "Point attribute that multiplies the line width: None, F1 or F2.",
+      "DisplayAs": "SegmentedSwitch"
     },
     {
       "InputId": "28f85ae9-ebae-4300-8aa0-738c6327cc44"/*TransitionProgress*/,
       "Position": {
         "X": 630.759,
-        "Y": 54.1371
-      }
+        "Y": -69.16353
+      },
+      "Description": "Offsets the U texture coordinate, e.g. to scroll a texture along the lines."
     },
     {
       "InputId": "520c428e-77b0-44d7-95af-d1cbf9b7e4a7"/*UvScaleFX*/,
       "Position": {
         "X": 630.759,
         "Y": 185.82886
-      }
+      },
+      "Description": "Source of the U texture coordinate: Stretch maps 0..1 across the whole buffer, UFromFX1 and UFromFX2 use the point's F1 or F2 attribute."
     },
     {
       "InputId": "75419a73-8a3e-4538-9a1d-e3b0ce7f8561"/*Color*/,
       "Position": {
         "X": 350.75894,
-        "Y": -155.8629
+        "Y": -279.1635
       },
       "Description": "Defines the color of the Lines.\nIf a Texture is used this color will be multiplied.",
       "AddPadding": "True"
@@ -37,11 +41,11 @@
     {
       "InputId": "9ba2aa59-e55b-4ebe-aa98-0f79ed77c7aa"/*EnableZTest*/,
       "Position": {
-        "X": 844.74316,
-        "Y": 639.4281
+        "X": -204.4931,
+        "Y": 631.5097
       },
       "GroupTitle": "Draw Options",
-      "Description": "Defines whether Lines cover themselves or are covered by or cover other 3D elements."
+      "Description": "Hides lines behind other geometry."
     },
     {
       "InputId": "ba83a66f-5a4c-4355-abb2-d4b7cd55d542"/*WrapMode*/,
@@ -49,7 +53,7 @@
         "X": 630.7589,
         "Y": 496.41733
       },
-      "Description": "Defines how the texture behaves when repeated.\n\nWrap: The texture repeats itself continuously\nMirror: The texture is mirrored and repeats infinitely.\nClamp: The texture is cut off at the edge\nBorder: Unclear\nMirrOnce: The texture is mirrored once, then cut off"
+      "Description": "How the texture repeats outside 0..1:\n\nWrap: Repeats continuously.\nMirror: Repeats mirrored.\nClamp: Stretches the edge pixels.\nBorder: Uses the border color.\nMirrorOnce: Mirrors once, then clamps."
     },
     {
       "InputId": "c10f9c6c-9923-42c6-848d-6b98097acc67"/*Texture_*/,
@@ -57,14 +61,15 @@
         "X": 490.75897,
         "Y": 373.78
       },
-      "Description": "Texture Input."
+      "Description": "Texture applied along the lines. U runs along the line, V across it."
     },
     {
       "InputId": "c78378f5-8306-4586-af6b-99cea40fa9a9"/*FadeOutTooLong*/,
       "Position": {
         "X": 630.759,
-        "Y": 124.1371
+        "Y": 0.83647156
       },
+      "Description": "Segments longer than this length fade out and are hidden at twice the length. Negative values disable the fade.",
       "Min": -0.01,
       "Max": 1.0,
       "Scale": 0.001,
@@ -73,148 +78,155 @@
     {
       "InputId": "c9cf2182-1297-463c-b5c1-d4ee7ad0895c"/*EnableZWrite*/,
       "Position": {
-        "X": 844.74316,
-        "Y": 674.4281
+        "X": -204.4931,
+        "Y": 666.5097
       },
-      "Description": "Defines whether Lines cover themselves or are covered by or cover other 3D elements."
+      "Description": "Writes the lines to the depth buffer so they can hide geometry drawn later."
     },
     {
       "InputId": "d0919481-203a-4379-8094-187d6209e00d"/*ShrinkWithDistance*/,
       "Position": {
         "X": 630.759,
-        "Y": 19.1371
+        "Y": -104.16353
       },
+      "Description": "0 keeps a constant width on screen, 1 makes lines thinner with distance like regular geometry.",
       "AddPadding": "True"
     },
     {
       "InputId": "d90ff4e6-7d70-441f-a064-b40401025c36"/*BlendMod*/,
       "Position": {
-        "X": 844.74316,
-        "Y": 604.4281
+        "X": -204.4931,
+        "Y": 596.5097
       },
-      "Description": "Selects the Blendmode",
       "AddPadding": "True"
     },
     {
       "InputId": "df158fcf-3042-48cf-8383-7bf4c1bcb8a6"/*LineWidth*/,
       "Position": {
         "X": 630.759,
-        "Y": -15.8629
+        "Y": -139.16353
       },
-      "Description": "Defines the width",
+      "Description": "Width of the lines. Multiplied by each point's Scale.x and the attribute selected in WidthFactor.",
       "Scale": 0.001
     },
     {
       "InputId": "e15b6dc7-aaf9-4244-a4b8-4ac13ee7d23f"/*GPoints*/,
       "Relevancy": "Required",
       "Position": {
-        "X": 704.74335,
-        "Y": 731.009
-      },
-      "Description": "Input for GPoints"
+        "X": 393.61847,
+        "Y": 804.3106
+      }
     },
     {
       "InputId": "e797d93b-3847-4324-898e-09018267ea82"/*UvScale*/,
       "Position": {
         "X": 630.759,
-        "Y": 89.1371
+        "Y": -34.16353
       },
-      "Description": "Uniformly scales the mapping of the used texture",
+      "Description": "Scales the U texture coordinate along the lines.",
       "AddPadding": "True"
     }
   ],
   "SymbolChildUis": [
     {
-      "ChildId": "16140eb3-6b75-4ae3-ad84-1953c4e6a569"/*PickBlendMode*/,
+      "ChildId": "138e4f0b-678b-7c2f-8cb7-dbdf33b1249d",
+      "SymbolName": "Types.Gfx.DepthStencilState",
       "Position": {
         "X": 984.74316,
-        "Y": 604.4281
+        "Y": 639.4281
       }
     },
     {
-      "ChildId": "24375801-6561-45be-afcf-1853cdf2e8f8"/*GetForegroundColor*/,
-      "Position": {
-        "X": 350.75894,
-        "Y": -120.8629
-      }
-    },
-    {
-      "ChildId": "2f55c108-100d-4902-8849-6925fd3308df"/*LoadImage*/,
-      "Position": {
-        "X": 490.75897,
-        "Y": 408.77975
-      }
-    },
-    {
-      "ChildId": "2ff31c25-164c-4bc2-9d91-5ec48bb6b7dc"/*UseFallbackTexture*/,
+      "ChildId": "14755812-3051-3f62-d267-7e3c1cc5f775",
+      "SymbolName": "Lib.image.use.UseFallbackTexture",
       "Position": {
         "X": 630.759,
         "Y": 373.78
       }
     },
     {
-      "ChildId": "3853f7de-74e4-4767-bf13-169e2438684b"/*Rasterizer*/,
-      "Position": {
-        "X": 1124.7432,
-        "Y": 539.65283
-      }
-    },
-    {
-      "ChildId": "4d2a2525-1a36-41ad-b2fb-47dc2249b362"/*FloatsToBuffer*/,
-      "Style": "Resizable",
-      "Size": {
-        "X": 102.369125,
-        "Y": 252.4566
-      },
-      "Position": {
-        "X": 770.759,
-        "Y": -190.8629
-      }
-    },
-    {
-      "ChildId": "56848cf3-45e4-4341-a439-22a0c291e5f6"/*Draw*/,
+      "ChildId": "19dd9bc1-b5d6-3d1e-49b8-272840c104a6",
+      "SymbolName": "Lib.numbers.int.basic.MultiplyInt",
       "Position": {
         "X": 984.74316,
-        "Y": 941.00885
+        "Y": 906.00885
       }
     },
     {
-      "ChildId": "573d1871-ba80-4cc2-bd1b-e231eefe044e"/*SrvFromTexture2d*/,
+      "ChildId": "4097aca8-f221-3593-9912-cbf9405189f4",
+      "SymbolName": "Lib.flow.context.GetForegroundColor",
       "Position": {
-        "X": 770.759,
-        "Y": 373.78
+        "X": 350.75894,
+        "Y": -244.16353
       }
     },
     {
-      "ChildId": "66e3693a-ce40-4a4d-bc9d-0abc61bda428"/*ContextCBuffers*/,
-      "Position": {
-        "X": 770.759,
-        "Y": 313.83142
-      }
-    },
-    {
-      "ChildId": "72c3b3f5-f88a-4e7b-95a2-d312a3188580"/*_TransformsCBuffer*/,
+      "ChildId": "47a29a7c-158a-9d9a-7e8b-7944d79164dd",
+      "SymbolName": "Lib.render._dx11.api._TransformsCBuffer",
       "Position": {
         "X": 770.759,
         "Y": 270.83142
       }
     },
     {
-      "ChildId": "77abb5d6-df36-4ec6-92d4-8b0310938805"/*AddInt*/,
+      "ChildId": "4f640fc5-fd61-0340-4dcb-104a69a928f9",
+      "SymbolName": "Lib.render._dx11.fxsetup.PickBlendMode",
       "Position": {
         "X": 984.74316,
-        "Y": 801.00885
+        "Y": 604.4281
       }
     },
     {
-      "ChildId": "7bf99b92-6677-4677-8f5f-40b8a5f86af0"/*IntsToBuffer*/,
+      "ChildId": "556cb5f4-d093-170d-9f2a-8f7f5f02e72c",
+      "SymbolName": "Lib.render._dx11.buffer.GetBufferComponents",
+      "Position": {
+        "X": 533.61847,
+        "Y": 804.3106
+      }
+    },
+    {
+      "ChildId": "5620b26f-ebd3-553e-b6f1-16de9829863c",
+      "SymbolName": "Lib.numbers.int.basic.IntToFloat",
+      "Position": {
+        "X": 630.759,
+        "Y": 70.83646
+      }
+    },
+    {
+      "ChildId": "578550c3-4327-e41d-24f7-d80360227cb5",
+      "SymbolName": "Lib.render._dx11.api.InputAssemblerStage",
+      "Position": {
+        "X": 1124.7432,
+        "Y": 130.39796
+      }
+    },
+    {
+      "ChildId": "5a3d16aa-6ce2-e23d-77d5-91df53a0ecbd",
+      "SymbolName": "Lib.numbers.color.BlendColors",
+      "Position": {
+        "X": 490.75897,
+        "Y": -279.1635
+      }
+    },
+    {
+      "ChildId": "5b587296-0aae-4a78-b272-020d3ce953d6",
+      "SymbolName": "Types.Gfx.RasterizerState",
+      "Position": {
+        "X": 984.74316,
+        "Y": 539.65283
+      }
+    },
+    {
+      "ChildId": "601131a0-b01a-45d6-7339-c7a7de8aa2e2",
+      "SymbolName": "Lib.numbers.int.process.IntsToBuffer",
       "Position": {
         "X": 770.759,
         "Y": 185.82886
       }
     },
     {
-      "ChildId": "7c0592e7-a971-45da-b3b6-74e29ae8ab7c"/*Execute*/,
+      "ChildId": "6b58db1f-ef10-bb71-a355-fff235c552bc",
+      "SymbolName": "Lib.flow.Execute",
       "Style": "Resizable",
       "Size": {
         "X": 120.182755,
@@ -226,21 +238,61 @@
       }
     },
     {
-      "ChildId": "854e0337-98e5-4e88-bcd6-4636cd822ae4"/*SamplerState*/,
+      "ChildId": "6e8c27e1-0bc7-5e87-a39a-27358e2c73c6",
+      "SymbolName": "Lib.numbers.bool.convert.BoolToFloat",
+      "Position": {
+        "X": 630.759,
+        "Y": 35.83647
+      }
+    },
+    {
+      "ChildId": "6ff46806-1cf2-0c8c-aa79-5346b8e6315b",
+      "SymbolName": "Lib.numbers.vec4.Vector4Components",
+      "Style": "Resizable",
+      "Size": {
+        "X": 111.079544,
+        "Y": 59.905018
+      },
+      "Position": {
+        "X": 630.759,
+        "Y": -279.1635
+      }
+    },
+    {
+      "ChildId": "828bb2cd-2b69-42de-52b6-b539a0874f3d",
+      "SymbolName": "Types.Gfx.VertexShader",
+      "Position": {
+        "X": 984.7431,
+        "Y": 202.72704
+      }
+    },
+    {
+      "ChildId": "8b0a9818-bb2d-5a82-2356-bf0cb1117d0b",
+      "SymbolName": "Types.Gfx.PixelShader",
+      "Position": {
+        "X": 984.74316,
+        "Y": 237.72704
+      }
+    },
+    {
+      "ChildId": "8cb6086f-53a6-27c1-9e81-68744254c897",
+      "SymbolName": "Types.Gfx.SamplerState",
       "Position": {
         "X": 770.759,
         "Y": 461.41733
       }
     },
     {
-      "ChildId": "8a7e1962-92b9-4b0b-915d-3661cd5c8fae"/*GetBufferComponents*/,
+      "ChildId": "8d1f91a2-fe82-8c7d-66cd-d99c365e8087",
+      "SymbolName": "Lib.render._dx11.api.SrvFromTexture2d",
       "Position": {
-        "X": 844.74335,
-        "Y": 731.009
+        "X": 770.759,
+        "Y": 373.78
       }
     },
     {
-      "ChildId": "c24b0975-5b8d-4daa-95af-2104f9257b90"/*SetPixelAndVertexShaderStage*/,
+      "ChildId": "915d04b0-0c28-8c18-0705-cdc19d00a441",
+      "SymbolName": "Lib.render._dx11.fxsetup.SetPixelAndVertexShaderStage",
       "Style": "Resizable",
       "Size": {
         "X": 140.0,
@@ -252,78 +304,72 @@
       }
     },
     {
-      "ChildId": "cb907894-2073-4565-8b82-93cfba8637fc"/*Vector4Components*/,
+      "ChildId": "937ff725-d797-8a04-ce8a-486f3ddf58c9",
+      "SymbolName": "Lib.render._dx11.api.FloatsToBuffer",
       "Style": "Resizable",
       "Size": {
-        "X": 111.079544,
-        "Y": 59.905018
+        "X": 102.369125,
+        "Y": 252.4566
       },
       "Position": {
-        "X": 630.759,
-        "Y": -155.8629
+        "X": 770.759,
+        "Y": -314.16354
       }
     },
     {
-      "ChildId": "d3d543a7-a310-4fb3-aca6-c187b2997fbb"/*PixelShader*/,
-      "Position": {
-        "X": 984.74316,
-        "Y": 237.72704
-      }
-    },
-    {
-      "ChildId": "dae29d43-8faa-477c-a9bf-e0c02cd72ff0"/*OutputMergerStage*/,
+      "ChildId": "a6271d2f-5866-bd45-d646-bd23cd127a76",
+      "SymbolName": "Lib.render._dx11.api.OutputMergerStage",
       "Position": {
         "X": 1124.7432,
         "Y": 604.4281
       }
     },
     {
-      "ChildId": "dfb377f5-abb7-4d22-938c-3db4666c0808"/*RasterizerState*/,
-      "Position": {
-        "X": 984.74316,
-        "Y": 539.65283
-      }
-    },
-    {
-      "ChildId": "e68a517c-c993-4f5e-9767-f671adb4f75c"/*ClampInt*/,
+      "ChildId": "a85f6e7b-6bf1-b409-2434-5f4d84ab30cd",
+      "SymbolName": "Lib.numbers.int.basic.AddInt",
       "Position": {
         "X": 984.74316,
         "Y": 836.00885
       }
     },
     {
-      "ChildId": "e851fd11-5010-4239-ae12-ba314e12fb78"/*BlendColors*/,
+      "ChildId": "b2f5086b-8d80-af4a-1eb0-807783af0973",
+      "SymbolName": "Lib.image.generate.load.LoadImage",
       "Position": {
         "X": 490.75897,
-        "Y": -155.8629
+        "Y": 408.77975
       }
     },
     {
-      "ChildId": "f0a17a7f-0778-4997-aea9-3faf5e89f8ad"/**6 -> VertexCount*/,
+      "ChildId": "c5ced79f-91db-50ca-b147-16ef4a063277",
+      "SymbolName": "Lib.render._dx11.api.Rasterizer",
+      "Position": {
+        "X": 1124.7432,
+        "Y": 539.65283
+      }
+    },
+    {
+      "ChildId": "d1689292-08b9-fcd8-83a8-535594271618",
+      "SymbolName": "Lib.numbers.int.process.ClampInt",
       "Position": {
         "X": 984.74316,
         "Y": 871.00885
       }
     },
     {
-      "ChildId": "f0d3f550-e67d-47f6-87a2-a6d15469b7cd"/*DepthStencilState*/,
+      "ChildId": "fb76de99-c1b5-dd2f-78c6-04199b34fe81",
+      "SymbolName": "Lib.render.shading._.ContextCBuffers",
+      "Position": {
+        "X": 770.759,
+        "Y": 313.83142
+      }
+    },
+    {
+      "ChildId": "fbad3319-9974-c1d7-192c-f4f8d79c08bc",
+      "SymbolName": "Lib.render._dx11.api.Draw",
       "Position": {
         "X": 984.74316,
-        "Y": 639.4281
-      }
-    },
-    {
-      "ChildId": "f9656554-f99f-4486-86b6-cfd7b41c2b50"/*InputAssemblerStage*/,
-      "Position": {
-        "X": 1124.7432,
-        "Y": 130.39796
-      }
-    },
-    {
-      "ChildId": "fc3fdcde-7f7d-4d4f-b948-db15e04c6db1"/*VertexShader*/,
-      "Position": {
-        "X": 984.7431,
-        "Y": 202.72704
+        "Y": 941.00885
       }
     }
   ],

@@ -8,13 +8,20 @@ Reference and how-tos for the day-to-day work: the UI, the graph, connecting inp
 - [Audio](Audio.md) — timeline clips, routing and effects, audio-reactivity, export.
 - [Presets and snapshots](PresetsAndSnapshots.md) — variations, blending, live previews.
 - [Keyboard shortcuts](KeyboardShortcuts.md) — the default map.
+- [Pitfalls](Pitfalls.md) — alarming-looking situations like missing operators, and what to do about them.
 
 *Still to write:* dedicated pages for the **Graph window**, **Parameter window**, **Output window**, and **Settings / configuration**. These exist conceptually in [Introduction](../getting-started/Introduction.md) but aren't broken out yet.
 
 ## Working with graphs
 
+- [Routing connections](RoutingConnections.md) — lead connection lines around operators with route points and
+  let lines from one output share a trunk.
+- [Lighting](Lighting.md) — point, spot and directional lights, aiming them, materials and which draw
+  operators respond to which lights.
+- [Procedural geometry](ProceduralGeometry.md) — bevel, displace, fracture and extrude
+  meshes and text on the CPU. *Experimental.*
 - [Character animation](CharacterAnimation.md) — play glTF animation clips, blend and
-  retarget poses, rig procedural geometry to skeletons.
+  retarget poses, rig procedural geometry to skeletons. *Experimental.*
 
 *Still to write:*
 
@@ -28,6 +35,7 @@ Reference and how-tos for the day-to-day work: the UI, the graph, connecting inp
 - [Sending and receiving OSC](OSC.md)
 - [Controlling stage lights via ArtNet / DMX](ArtnetAndDMX.md)
 - [Importing MIDI files](MidiFileImport.md) — load `.mid` files as timeline clips and sample notes / CC curves.
+- [MIDI device aliases](MidiDeviceAliases.md) — stable device names that survive a change of controller, OS or machine.
 
 *Still to write:*
 
@@ -46,7 +54,9 @@ Reference and how-tos for the day-to-day work: the UI, the graph, connecting inp
 ## Live use and data management
 
 - [TiXL for VJ and live performances](LivePerformances.md)
+- [Output Setup](OutputSetup.md) — projection mapping, multi-display and Spout / NDI outputs.
 - [Using backups](Backups.md)
+- [Extensions: Community Examples, Ableton Link, NDI, MediaPipe and community extensions](Extensions.md)
 - [Sharing example projects](SharingExampleProjects.md)
 - [FAQ](FAQ.md)
 

@@ -31,12 +31,15 @@ internal static class SymbolUiJson
             if (symbolUi.Tags != SymbolUi.SymbolTags.None)
                 writer.WriteObject(JsonKeys.SymbolTags, (int)symbolUi.Tags); // Writing as bitmask might not be ideal...
 
+            WriteSmartTitle(symbolUi, writer);
+
             WriteInputUis(symbolUi, writer);
             WriteChildUis(symbolUi, writer);
             WriteOutputUis(symbolUi, writer);
             WriteSections(symbolUi, writer);
             WriteLinks(symbolUi, writer);
             WriteTourPoints(symbolUi, writer);
+            WriteConnectionRoutes(symbolUi, writer);
             WriteSettings(symbolUi, writer);
             writer.WriteEndObject();
         }
@@ -77,8 +80,21 @@ internal static class SymbolUiJson
         writer.WritePropertyName(JsonKeys.SymbolChildUis);
         writer.WriteStartArray();
 
+        // Interleaved by id like the resolved child uis, so saving doesn't reorder the file.
+        // Entries of children that were removed since loading are dropped.
+        var unresolvedChildUis = symbolUi.UnresolvedChildUiJsons
+                                         .Where(x => symbolUi.Symbol.IsUnresolvedChild(x.ChildId))
+                                         .OrderBy(x => x.ChildId)
+                                         .ToList();
+        var unresolvedIndex = 0;
+
         foreach (var childUi in symbolUi.ChildUis.Values.OrderBy(x => x.Id))
         {
+            while (unresolvedIndex < unresolvedChildUis.Count && unresolvedChildUis[unresolvedIndex].ChildId.CompareTo(childUi.Id) < 0)
+            {
+                unresolvedChildUis[unresolvedIndex++].Json.WriteTo(writer);
+            }
+
             // Skip orphaned or invalid child UIs
             if (childUi == null ||
                 childUi.SymbolChild == null ||
@@ -91,7 +107,8 @@ internal static class SymbolUiJson
             writer.WriteStartObject(); // child entry
             writer.WriteObject(JsonKeys.ChildId, childUi.Id);
 
-            writer.WriteComment(symbolChild.ReadableName);
+            // Same hint as in the .t3 file, so a diff or a stale ui entry still tells which operator this was
+            writer.WriteObject(JsonKeys.SymbolName, symbolChild.Symbol.Namespace + "." + symbolChild.Symbol.Name);
 
             if (childUi.SectionId != Guid.Empty)
                 writer.WriteObject(JsonKeys.SectionId, childUi.SectionId);
@@ -153,6 +170,11 @@ internal static class SymbolUiJson
             }
 
             writer.WriteEndObject();
+        }
+
+        while (unresolvedIndex < unresolvedChildUis.Count)
+        {
+            unresolvedChildUis[unresolvedIndex++].Json.WriteTo(writer);
         }
 
         writer.WriteEndArray();
@@ -222,6 +244,18 @@ internal static class SymbolUiJson
         writer.WriteEndArray();
     }
 
+    /// <summary>An object rather than a bare string, so later options (e.g. a layout) fit in without a migration.</summary>
+    private static void WriteSmartTitle(SymbolUi symbolUi, JsonTextWriter writer)
+    {
+        if (symbolUi.SmartTitle == null)
+            return;
+
+        writer.WritePropertyName(JsonKeys.SmartTitle);
+        writer.WriteStartObject();
+        writer.WriteObject(JsonKeys.Template, symbolUi.SmartTitle.Template);
+        writer.WriteEndObject();
+    }
+
     private static void WriteLinks(SymbolUi symbolUi, JsonTextWriter writer)
     {
         if (symbolUi.Links.Count == 0)
@@ -273,6 +307,145 @@ internal static class SymbolUiJson
         }
 
         writer.WriteEndArray();
+    }
+
+    /// <summary>
+    /// Writes only routes of connections that still exist and the points they use, so stale routes kept for undo
+    /// don't reach the file.
+    /// </summary>
+    private static void WriteConnectionRoutes(SymbolUi symbolUi, JsonTextWriter writer)
+    {
+        var connectionRoutes = symbolUi.ConnectionRoutes;
+        if (connectionRoutes.IsEmpty)
+            return;
+
+        var existingConnections = new HashSet<ConnectionRoutes.Key>();
+        foreach (var connection in symbolUi.Symbol.Connections)
+        {
+            existingConnections.Add(ConnectionRoutes.Key.From(connection));
+        }
+
+        var routesToWrite = new List<(ConnectionRoutes.Key Key, List<Guid> PointIds)>();
+        var usedPointIds = new HashSet<Guid>();
+        foreach (var (key, pointIds) in connectionRoutes.Routes)
+        {
+            if (!existingConnections.Contains(key))
+                continue;
+
+            var validPointIds = new List<Guid>(pointIds.Count);
+            foreach (var pointId in pointIds)
+            {
+                if (connectionRoutes.Points.ContainsKey(pointId))
+                    validPointIds.Add(pointId);
+            }
+
+            if (validPointIds.Count == 0)
+                continue;
+
+            routesToWrite.Add((key, validPointIds));
+            usedPointIds.UnionWith(validPointIds);
+        }
+
+        if (routesToWrite.Count == 0)
+            return;
+
+        writer.WritePropertyName(JsonKeys.ConnectionRoutes);
+        writer.WriteStartObject();
+
+        writer.WritePropertyName(JsonKeys.Points);
+        writer.WriteStartArray();
+        foreach (var pointId in usedPointIds.OrderBy(id => id))
+        {
+            writer.WriteStartObject();
+            writer.WriteObject(JsonKeys.Id, pointId);
+            writer.WritePropertyName(JsonKeys.Position);
+            _vector2ToJson(writer, connectionRoutes.Points[pointId].PosOnCanvas);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+
+        writer.WritePropertyName(JsonKeys.Routes);
+        writer.WriteStartArray();
+        foreach (var (key, pointIds) in routesToWrite.OrderBy(r => r.Key.TargetParentOrChildId)
+                                                     .ThenBy(r => r.Key.TargetSlotId)
+                                                     .ThenBy(r => r.Key.SourceParentOrChildId)
+                                                     .ThenBy(r => r.Key.SourceSlotId))
+        {
+            writer.WriteStartObject();
+            writer.WriteObject(JsonKeys.SourceParentOrChildId, key.SourceParentOrChildId);
+            writer.WriteObject(JsonKeys.SourceSlotId, key.SourceSlotId);
+            writer.WriteObject(JsonKeys.TargetParentOrChildId, key.TargetParentOrChildId);
+            writer.WriteObject(JsonKeys.TargetSlotId, key.TargetSlotId);
+
+            writer.WritePropertyName(JsonKeys.PointIds);
+            writer.WriteStartArray();
+            foreach (var pointId in pointIds)
+            {
+                writer.WriteValue(pointId.ToString());
+            }
+
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    private static void ReadConnectionRoutes(JToken mainObject, ConnectionRoutes connectionRoutes)
+    {
+        if (mainObject[JsonKeys.ConnectionRoutes] is not JObject routesObject)
+            return;
+
+        if (routesObject[JsonKeys.Points] is JArray pointsArray)
+        {
+            foreach (var pointEntry in pointsArray)
+            {
+                if (!JsonUtils.TryGetGuid(pointEntry[JsonKeys.Id], out var pointId))
+                {
+                    Log.Warning("Skipping connection route point with missing or invalid id");
+                    continue;
+                }
+
+                connectionRoutes.Points[pointId] = new ConnectionRoutes.RoutePoint(pointId, GetVec2OrDefault(pointEntry[JsonKeys.Position]));
+            }
+        }
+
+        if (routesObject[JsonKeys.Routes] is not JArray routesArray)
+            return;
+
+        foreach (var routeEntry in routesArray)
+        {
+            if (!JsonUtils.TryGetGuid(routeEntry[JsonKeys.SourceSlotId], out var sourceSlotId)
+                || !JsonUtils.TryGetGuid(routeEntry[JsonKeys.TargetSlotId], out var targetSlotId))
+            {
+                Log.Warning("Skipping connection route with missing or invalid slot ids");
+                continue;
+            }
+
+            // The composition's own inputs and outputs are stored as Guid.Empty, like in Symbol.Connection.
+            JsonUtils.TryGetGuid(routeEntry[JsonKeys.SourceParentOrChildId], out var sourceParentOrChildId);
+            JsonUtils.TryGetGuid(routeEntry[JsonKeys.TargetParentOrChildId], out var targetParentOrChildId);
+
+            if (routeEntry[JsonKeys.PointIds] is not JArray pointIdsArray)
+                continue;
+
+            var pointIds = new List<Guid>(pointIdsArray.Count);
+            foreach (var pointIdEntry in pointIdsArray)
+            {
+                if (JsonUtils.TryGetGuid(pointIdEntry, out var pointId) && connectionRoutes.Points.ContainsKey(pointId))
+                    pointIds.Add(pointId);
+            }
+
+            if (pointIds.Count == 0)
+                continue;
+
+            var key = new ConnectionRoutes.Key(sourceParentOrChildId, sourceSlotId, targetParentOrChildId, targetSlotId);
+            connectionRoutes.Routes[key] = pointIds;
+        }
+
+        connectionRoutes.RemoveUnusedPoints();
     }
 
     internal static bool TryReadSymbolUiExternal(JToken mainObject, Symbol symbol, [NotNullWhen(true)] out SymbolUi? symbolUi)
@@ -374,18 +547,22 @@ internal static class SymbolUiJson
             symbolChildUiJsonEnumerable = Array.Empty<JToken>();
         }
 
+        var unresolvedChildUiJsons = new List<(Guid ChildId, Vector2 PosOnCanvas, JToken Json)>();
         symbolUi = new SymbolUi(symbol: symbol,
-                                childUis: parent => CreateSymbolUiChildren(parent, symbolChildUiJsonEnumerable),
+                                childUis: parent => CreateSymbolUiChildren(parent, symbolChildUiJsonEnumerable, unresolvedChildUiJsons),
                                 inputs: inputDict,
                                 outputs: outputDict,
                                 sections: sectionDict,
                                 links: linksDict,
                                 tourPoints: tourPoints,
                                 updateConsistency: false);
+        symbolUi.UnresolvedChildUiJsons = unresolvedChildUiJsons;
 
         var descriptionEntry = mainObject[JsonKeys.Description];
         if (descriptionEntry?.Value<string>() != null)
             symbolUi.Description = descriptionEntry.Value<string>() ?? string.Empty;
+
+        symbolUi.SmartTitle = SmartTitle.FromTemplate((mainObject[JsonKeys.SmartTitle] as JObject)?[JsonKeys.Template]?.Value<string>());
 
         var tagsEntry = mainObject[JsonKeys.SymbolTags];
         if (tagsEntry?.Value<int>() != null)
@@ -395,6 +572,7 @@ internal static class SymbolUiJson
         // collapsed sections, whose invisible bounds are excluded from derivation
         SectionTree.UpdateOwnershipFromGeometry(symbolUi);
 
+        ReadConnectionRoutes(mainObject, symbolUi.ConnectionRoutes);
         ReadSettings(mainObject, symbolUi);
 
         return true;
@@ -428,7 +606,8 @@ internal static class SymbolUiJson
         return false;
     }
 
-    private static List<SymbolUi.Child> CreateSymbolUiChildren(Symbol parentSymbol, IEnumerable<JToken> childJsons)
+    private static List<SymbolUi.Child> CreateSymbolUiChildren(Symbol parentSymbol, IEnumerable<JToken> childJsons,
+                                                               List<(Guid ChildId, Vector2 PosOnCanvas, JToken Json)> unresolvedChildUiJsons)
     {
         var symbolChildUis = new List<SymbolUi.Child>();
         var symbolId = parentSymbol.Id;
@@ -452,6 +631,12 @@ internal static class SymbolUiJson
                         child.ClearPreviousId();
                         break;
                     }
+                }
+
+                if (symbolChild == null && parentSymbol.IsUnresolvedChild(childId))
+                {
+                    unresolvedChildUiJsons.Add((childId, GetVec2OrDefault(childEntry[JsonKeys.Position]), childEntry));
+                    continue;
                 }
 
                 if (symbolChild == null)
@@ -660,13 +845,18 @@ internal static class SymbolUiJson
         public const string Id = nameof(Id);
         public const string Description = nameof(Description);
         public const string SymbolTags = nameof(SymbolTags);
+        public const string SmartTitle = nameof(SmartTitle);
         public const string InputUis = nameof(InputUis);
         public const string SymbolChildUis = nameof(SymbolChildUis);
         public const string OutputUis = nameof(OutputUis);
         public const string Sections = nameof(Sections);
         public const string Links = nameof(Links);
         public const string TourPoints = nameof(TourPoints);
+        public const string ConnectionRoutes = nameof(ConnectionRoutes);
         // Settings is written by WriteSettings()
+
+        // SmartTitle fields
+        public const string Template = nameof(Template);
 
         // InputUi fields
         public const string InputId = nameof(InputId);
@@ -676,6 +866,7 @@ internal static class SymbolUiJson
 
         // ChildUi fields
         public const string ChildId = nameof(ChildId);
+        public const string SymbolName = nameof(SymbolName);
         public const string Position = nameof(Position);
         public const string Size = nameof(Size);
         public const string Style = nameof(Style);
@@ -694,6 +885,15 @@ internal static class SymbolUiJson
         public const string Color = nameof(Color);
         public const string Collapsed = nameof(Collapsed);
 
+        // Connection route fields
+        public const string Points = nameof(Points);
+        public const string Routes = nameof(Routes);
+        public const string SourceParentOrChildId = nameof(SourceParentOrChildId);
+        public const string SourceSlotId = nameof(SourceSlotId);
+        public const string TargetParentOrChildId = nameof(TargetParentOrChildId);
+        public const string TargetSlotId = nameof(TargetSlotId);
+        public const string PointIds = nameof(PointIds);
+
         // Link fields
         public const string LinkType = nameof(LinkType);
         public const string LinkUrl = nameof(LinkUrl);
@@ -707,22 +907,25 @@ internal static class SymbolUiJson
         // playback root via "Specify settings for ..." in the Composition Settings window. On every
         // other symbol the editor still keeps in-memory state while the user navigates or renders,
         // but writing it would pollute the .t3ui of sub-ops the user never intentionally configured.
-        // OutputWindowStates are exempt: they're only ever assigned to a project's root symbol (see
-        // OutputWindow.SyncStateWithProject), and coupling them to Enabled silently dropped pinning
-        // for projects that never opened their settings (audio works without them now).
+        // OutputWindowStates and the window layout belong to a package's home symbol only; coupling them
+        // to Enabled silently dropped pinning for projects that never opened their settings. Copies on other
+        // symbols (ops once opened as a root, then moved) are dropped on save.
         // A custom TimelineHeight is exempt for the same reason: it is project-wide window layout and
         // only ever written to the root symbol (see TimeLineCanvas.TimelineHeight).
         // An authored SourceExtent is exempt too: it is deliberate per-symbol configuration
         // (typically on combined time-clip ops that are never playback roots).
         var isComposition = symbolUi.Symbol.CompositionSettings.Enabled;
+        var isPackageHome = symbolUi.Symbol.SymbolPackage is EditorSymbolPackage package
+                            && package.IsPackageHomeSymbol(symbolUi.Symbol.Id);
         var hasRenderSettings = symbolUi.RenderSettings != null && isComposition;
         var hasRecordingSettings = symbolUi.RecordingSettings is { } rec && !rec.IsAtDefault();
-        var hasOutputWindowStates = symbolUi.OutputWindowStates is { Count: > 0 };
+        var hasOutputWindowStates = isPackageHome && symbolUi.OutputWindowStates is { Count: > 0 };
         var hasTimelineState = symbolUi.TimelineState is { } timeline
                                && (isComposition || timeline.HasCustomHeight || timeline.SourceExtent != null);
-        var hasWindowLayout = !string.IsNullOrEmpty(symbolUi.WindowLayout);
+        var hasWindowLayout = isPackageHome && !string.IsNullOrEmpty(symbolUi.WindowLayout);
+        var hasWindowVisibility = isPackageHome && symbolUi.WindowVisibility is { Count: > 0 };
 
-        if (!hasRenderSettings && !hasRecordingSettings && !hasOutputWindowStates && !hasTimelineState && !hasWindowLayout)
+        if (!hasRenderSettings && !hasRecordingSettings && !hasOutputWindowStates && !hasTimelineState && !hasWindowLayout && !hasWindowVisibility)
             return;
 
         writer.WritePropertyName("Settings");
@@ -745,11 +948,11 @@ internal static class SymbolUiJson
                 writer.WriteValue(symbolUi.WindowLayoutImGuiVersion);
             }
 
-            if (symbolUi.WindowVisibility is { Count: > 0 })
+            if (hasWindowVisibility && symbolUi.WindowVisibility is { } windowVisibility)
             {
                 writer.WritePropertyName("WindowVisibility");
                 writer.WriteStartObject();
-                foreach (var (title, visible) in symbolUi.WindowVisibility)
+                foreach (var (title, visible) in windowVisibility)
                 {
                     writer.WritePropertyName(title);
                     writer.WriteValue(visible);

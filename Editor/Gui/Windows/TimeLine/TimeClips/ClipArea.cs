@@ -119,6 +119,11 @@ internal sealed class ClipArea : ITimeObjectManipulation, IValueSnapAttractor
             OpClips.DuplicateSelectedClips(compositionOp);
         }
 
+        if (UserActions.DuplicateWithConnections.Triggered() && _context.ClipSelection.Count > 0)
+        {
+            OpClips.DuplicateSelectedClipsToCurrentTime(compositionOp);
+        }
+
         // Ripple-edit selection: everything starting at/after the playback time, on all layers — the
         // same anchor as the context-menu action, so shortcut and menu behave identically. (An earlier
         // mouse-position anchor proved confusing next to the menu variant.)
@@ -159,6 +164,8 @@ internal sealed class ClipArea : ITimeObjectManipulation, IValueSnapAttractor
             _minLayerIndex = Math.Min(clip.LayerIndex, _minLayerIndex);
             _maxLayerIndex = Math.Max(clip.LayerIndex, _maxLayerIndex);
         }
+
+        OpClips.IncludeLaneRangeOfDrag(ref _minLayerIndex, ref _maxLayerIndex);
 
         var min = ImGui.GetCursorScreenPos() + new Vector2(0, LayerHeight * 0.5f);
         var max = min + new Vector2(ImGui.GetContentRegionAvail().X,
@@ -221,6 +228,8 @@ internal sealed class ClipArea : ITimeObjectManipulation, IValueSnapAttractor
     {
         OpClips.ClearSelection();
     }
+
+    bool ITimeObjectManipulation.ParticipatesInKeyframeDrag => false;
 
     public ICommand StartDragCommand(in Guid compositionSymbolId) => OpClips.StartDragCommand();
 

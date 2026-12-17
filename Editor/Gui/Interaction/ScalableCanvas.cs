@@ -4,6 +4,7 @@ using ImGuiNET;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Utils;
 using T3.Editor.App;
+using T3.Editor.App.Gestures;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.Gui.Windows.Layouts;
@@ -207,7 +208,11 @@ public partial class ScalableCanvas
         var minTargetInCanvas = ScrollTarget;
         var maxTargetInCanvas = ScrollTarget + WindowSize / ScaleTarget;
 
-        var f = Math.Min(deltaTime / UserSettings.Config.ScrollSmoothing.Clamp(0.01f, 0.99f), 1);
+        // A trackpad moves the view directly, so it has to arrive where the fingers put it rather than catching
+        // up over the next frames.
+        var f = PointerGestures.IsManipulating
+                    ? 1
+                    : Math.Min(deltaTime / UserSettings.Config.ScrollSmoothing.Clamp(0.01f, 0.99f), 1);
 
         var min = Vector2.Lerp(minInCanvas, minTargetInCanvas, f);
         var max = Vector2.Lerp(maxInCanvas, maxTargetInCanvas, f);
@@ -247,6 +252,7 @@ public partial class ScalableCanvas
                                                       | ImGuiHoveredFlags.AllowWhenBlockedByPopup
                                                       | ImGuiHoveredFlags.AllowWhenBlockedByActiveItem);
         var isInteractable = isDirectlyHovered && !FrameStats.Last.OpenedPopupHovered;
+        TrackWhereDragsStarted(isInteractable);
         var isPanning = _draggedCanvas == this;
         var isAnotherWindowPanning = _draggedCanvas != null && _draggedCanvas != this
                                      || CustomComponents.IsAnotherWindowDragScrolling(this);
@@ -263,9 +269,9 @@ public partial class ScalableCanvas
             && (isInteractable || isPanning)
             && (flags & T3Ui.EditingFlags.PreventPanningWithMouse) == 0
             && ((
-                    ImGui.IsMouseDragging(ImGuiMouseButton.Left) && ImGui.GetIO().KeyAlt && this is not TimeLineCanvas)
-                || (!UserSettings.Config.MiddleMouseButtonZooms && ImGui.IsMouseDragging(ImGuiMouseButton.Middle) && !ImGui.GetIO().KeyAlt)
-                || (ImGui.IsMouseDragging(ImGuiMouseButton.Right) && !ImGui.GetIO().KeyAlt))
+                    IsDraggingFromInside(ImGuiMouseButton.Left) && ImGui.GetIO().KeyAlt && PansWithAltDrag)
+                || (!UserSettings.Config.MiddleMouseButtonZooms && IsDraggingFromInside(ImGuiMouseButton.Middle) && !ImGui.GetIO().KeyAlt)
+                || (IsDraggingFromInside(ImGuiMouseButton.Right) && !ImGui.GetIO().KeyAlt))
             )
         {
             var parentScaleTarget = Parent?.ScaleTarget ?? Vector2.One;
@@ -277,23 +283,31 @@ public partial class ScalableCanvas
         var preventZoom = (flags & T3Ui.EditingFlags.PreventZoomWithMouseWheel) != 0;
         if (isInteractable && !preventZoom)
         {
-            if (UserSettings.Config.UseTouchPadPanning)
+            if (PointerGestures.PansWithScroll)
             {
-                if (isDirectlyHovered)
+                if (isDirectlyHovered && !isAnotherItemActive)
                 {
-                    if (Math.Abs(ImGui.GetIO().MouseWheel) > 0.001f || Math.Abs(ImGui.GetIO().MouseWheelH) > 0.001f)
+                    // The pan carries the glide after a flick, so it keeps arriving for a moment with no input.
+                    var panInPixels = PointerGestures.PanDelta;
+                    if (panInPixels.LengthSquared() > 0.0001f)
+                    {
+                        ScrollTarget += TransformPanDelta(new Vector2(panInPixels.X, -panInPixels.Y)) / ScaleTarget;
                         panned = true;
-
-                    ScrollTarget += new Vector2(ImGui.GetIO().MouseWheelH * 220,
-                                                -ImGui.GetIO().MouseWheel * 220) / ScaleTarget;
-                    //MouseWheelPanning.Delta * new Vector2(-1,1) / ScaleTarget;
-                    var zoomFactor= ComputeZoomDeltaFromMouseWheel(MouseWheelPanning.PinchZoomDelta);
-                    ApplyZoomDelta(mouseState.Position, zoomFactor, out zoomed);
+                    }
                 }
             }
             else
             {
                 ZoomWithMouseWheel(mouseState, out zoomed);
+            }
+
+            // Only a trackpad pinches, so a pinch zooms even before a scroll has shown the device to be one.
+            // It zooms around the fingers; an emulated one has no focus of its own and uses the pointer.
+            if (isDirectlyHovered && !isAnotherItemActive && PointerGestures.ZoomFactor != 1)
+            {
+                var focus = PointerGestures.HasZoomFocus ? PointerGestures.ZoomFocus : mouseState.Position;
+                ApplyZoomDelta(focus, PointerGestures.ZoomFactor, out var pinchZoomed);
+                zoomed |= pinchZoomed;
             }
         }
 
@@ -301,8 +315,35 @@ public partial class ScalableCanvas
         ScaleTarget = ClampScaleToValidRange(ScaleTarget);
     }
 
+    /// <summary>
+    /// Remembers for each button whether it was pressed over this canvas. A drag that started elsewhere, like orbiting
+    /// the camera in an output window, must not pan this canvas when it crosses into it.
+    /// </summary>
+    private void TrackWhereDragsStarted(bool isInteractable)
+    {
+        for (var buttonIndex = 0; buttonIndex < _dragStartedInCanvas.Length; buttonIndex++)
+        {
+            if (ImGui.IsMouseClicked((ImGuiMouseButton)buttonIndex))
+                _dragStartedInCanvas[buttonIndex] = isInteractable;
+        }
+    }
+
+    private bool IsDraggingFromInside(ImGuiMouseButton button)
+    {
+        return _dragStartedInCanvas[(int)button] && ImGui.IsMouseDragging(button);
+    }
+
+    private readonly bool[] _dragStartedInCanvas = new bool[3];
+
     private static ScalableCanvas? _draggedCanvas;
     internal static bool IsAnyCanvasDragged => _draggedCanvas != null;
+
+    /// <summary>Whether Alt + left drag pans this canvas. Off where Alt + drag means something else — the timeline,
+
+    /// and the Board, where it duplicates what it drags.</summary>
+
+    internal protected virtual bool PansWithAltDrag => true;
+
 
     internal protected virtual Vector2 ClampScaleToValidRange(Vector2 scale)
     {
@@ -362,6 +403,12 @@ public partial class ScalableCanvas
     {
         Scale = s.Scale;
         Scroll = s.Scroll;
+    }
+
+    /** Moves the view by a distance in screen pixels. The view follows with the usual damping. */
+    internal void ScrollByScreenPixels(Vector2 deltaInScreen)
+    {
+        ScrollTarget += deltaInScreen / ScaleTarget;
     }
 
     internal void SetWindowRect(Vector2 pos, Vector2 size)
@@ -492,7 +539,7 @@ public partial class ScalableCanvas
 
         var hotkeysMatch = UserSettings.Config.MiddleMouseButtonZooms || ImGui.GetIO().KeyShift;
 
-        if (ImGui.IsMouseClicked(mouseButton) && hotkeysMatch)
+        if (ImGui.IsMouseClicked(mouseButton) && hotkeysMatch && _dragStartedInCanvas[(int)mouseButton])
         {
             _isDragZooming = true;
             _lastZoomDelta = 1;

@@ -1,11 +1,13 @@
 ﻿using ImGuiNET;
 using T3.Core.Animation;
 using T3.Core.Audio;
+using T3.Core.Audio.Graph;
 using T3.Core.Resource;
 using T3.Editor.App;
 using T3.Editor.Gui.Dialog;
 using T3.Editor.Compilation;
 using T3.Editor.Gui.Input;
+using T3.Editor.Gui.InputUi.SimpleInputUis;
 using T3.Editor.Gui.Interaction;
 using T3.Editor.Gui.Interaction.Keyboard;
 using T3.Editor.Gui.Interaction.Midi;
@@ -23,6 +25,7 @@ using T3.Editor.UiModel;
 using T3.Editor.UiModel.ProjectHandling;
 using T3.Editor.UiModel.Selection;
 using T3.SystemUi;
+using T3.Editor.Gui.Windows.TimeLine;
 
 namespace T3.Editor.Gui;
 
@@ -32,6 +35,7 @@ public static partial class T3Ui
     {
         Profiling.KeepFrameData();
         App.DebugProtocol.DebugServer.ProcessMainThreadQueue();
+        Windows.Analyze.Benchmark.BenchmarkRunner.Update();
         //ImGui.PushStyleColor(ImGuiCol.Text, UiColors.Text.Rgba);
         DragAndDropHandling.Update();
         MagGraph.Ui.DropHandling.DrawDragIndicator();
@@ -40,7 +44,7 @@ public static partial class T3Ui
         FormInputs.BeginFrame();
         InitializeAfterAppWindowReady();
 
-        MouseWheelPanning.ProcessFrame(120);
+        App.Gestures.PointerGestures.ProcessFrame(ImGui.GetIO().DeltaTime);
         
         // Prepare the current frame 
         RenderStatsCollector.StartNewFrame();
@@ -50,7 +54,7 @@ public static partial class T3Ui
         if (!Playback.Current.IsRenderingToFile && ProjectView.Focused != null)
         {
             PlaybackUtils.UpdatePlaybackAndSyncing();
-            AudioEngine.CompleteFrame(Playback.Current, Playback.LastFrameDuration);
+            AudioEngine.CompleteFrame(Playback.Current, Playback.LastPlaybackStepSec);
         }
         else if (ProjectView.Focused != null)
         {
@@ -78,9 +82,14 @@ public static partial class T3Ui
 
         FitViewToSelectionHandling.ProcessNewFrame();
         SrvManager.RemoveForDisposedTextures();
+        GpuResourceReleasing.Update();
         KeyActionHandling.InitializeFrame();
 
+        CompatibleMidiDeviceHandling.RescanIfDevicesChanged();
         CompatibleMidiDeviceHandling.UpdateConnectedDevices();
+        Interaction.Gamepad.GamepadIndicator.Update();
+        T3.IoServices.SpaceMouseInput.Update();
+        T3.IoServices.SpaceMouseInput.IsAvailableToOperators = UserSettings.Config.SpaceMouseUsage == UserSettings.InputDeviceUsages.Operators;
 
         var nodeSelection = ProjectView.Focused?.NodeSelection;
         if (nodeSelection != null)
@@ -91,15 +100,23 @@ public static partial class T3Ui
             NodeSelection.InvalidateSelectedOpsForTransformGizmo(nodeSelection);
         }
 
+        // Playback shortcuts are global and must fire once per frame, no matter how many timelines are shown.
+        TimeControls.HandleTimeControlActions();
+        RecordingSession.OnFrame();
+
+        CheckIfEscapeCouldCancelSomething();
+
         // Draw everything!
-        ImGui.DockSpaceOverViewport();
+        LayoutHandling.DrawMainDockSpace();
 
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 1);
         WindowManager.Draw();
         ImGui.PopStyleVar();
+        CodeEditorPopup.DrawPinned();
 
         // Complete frame
         SingleValueEdit.StartNextFrame();
+        ImageOutputCanvas.CompleteFrame();
 
         SkillTraining.PostUpdate();
 
@@ -119,14 +136,25 @@ public static partial class T3Ui
         NewProjectDialog.Draw();
         ShareProjectDialog.Draw();
         RestoreBackupDialog.Draw();
+        RenameProjectDialog.Draw();
+        ProjectPropertiesDialog.Draw();
         _couldNotLoadProjectDialog.Draw();
-        CreateFromTemplateDialog.Draw();
+        _missingOperatorsDialog.Draw();
+        _sendCrashReportsDialog.Draw();
+        ShareSessionDialog.Draw();
         _userNameDialog.Draw();
         Windows.AssetLib.FolderImportDialog.Instance.Draw();
         AboutDialog.Draw();
         ExitDialog.Draw();
         OperatorHelp.EditDescriptionDialog.Draw();
         SkillMapPopup.Draw();
+
+        // Reopen before the welcome check: restoring the project's window visibility would otherwise
+        // close a welcome window that was just opened.
+        if (!_lastProjectReopened)
+            _lastProjectReopened = LastOpenProject.ProcessStartupReopen();
+
+        LastOpenProject.Update();
 
         // Classify the launch first so the welcome window claims the foreground before the
         // user-name prompt. They must not overlap — the user-name dialog waits until the
@@ -147,9 +175,20 @@ public static partial class T3Ui
                 _blockedProjectsChecked = true;
                 _couldNotLoadProjectDialog.ShowIfProjectsBlocked();
             }
+            else if (!_missingOperatorsChecked && !IsAnyPopupOpen)
+            {
+                _missingOperatorsChecked = true;
+                _missingOperatorsDialog.ShowIfOperatorsAreMissing();
+            }
+            else if (!_crashReportsChecked && !IsAnyPopupOpen)
+            {
+                _crashReportsChecked = true;
+                _sendCrashReportsDialog.ShowIfReportsArePending();
+            }
         }
 
         KeyboardAndMouseOverlay.Draw();
+        ActionToast.Draw();
 
         Playback.OpNotReady = false;
         AutoBackup.AutoBackup.CheckForSave();
@@ -176,7 +215,7 @@ public static partial class T3Ui
     /// </summary>
     private static void CheckForVersionWelcome()
     {
-        if (_versionWelcomeChecked || !IsWindowLayoutComplete() || IsAnyPopupOpen)
+        if (_versionWelcomeChecked || !_lastProjectReopened || IsAnyPopupOpen)
             return;
 
         _versionWelcomeChecked = true;
@@ -195,7 +234,10 @@ public static partial class T3Ui
     }
 
     private static bool _versionWelcomeChecked;
+    private static bool _lastProjectReopened;
     private static bool _blockedProjectsChecked;
+    private static bool _missingOperatorsChecked;
+    private static bool _crashReportsChecked;
 
     private static void UpdateModifiedProjects()
     {

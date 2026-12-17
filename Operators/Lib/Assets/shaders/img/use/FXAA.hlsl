@@ -39,7 +39,9 @@ float4 FxaaTexGrad(FxaaTex tex, float2 pos, float2 grad) {
 }
 /*--------------------------------------------------------------------------*/
 float4 FxaaTexOff(FxaaTex tex, float2 pos, int2 off, float2 rcpFrame) {
-    return tex.tex.SampleLevel(tex.smpl, pos.xy, 0.0, off.xy);
+    // Shifting the coordinate by one texel rather than using SampleLevel's offset argument, which has
+    // to be a literal and stops being one once it has passed through this parameter.
+    return FxaaTexLod0(tex, pos.xy + off * rcpFrame);
 }
 
 /*============================================================================
@@ -103,6 +105,10 @@ FXAA_SUBPIX_CAP - Insures fine detail is not completely removed.
                   7.0/8.0 - high amount of filtering
                   1.0 - no capping of sub-pixel aliasing removal
 ============================================================================*/
+#ifndef FXAA_DEBUG_OFFSET
+    #define FXAA_DEBUG_OFFSET 0
+#endif
+
 #ifndef FXAA_PRESET
     #define FXAA_PRESET 5
 #endif

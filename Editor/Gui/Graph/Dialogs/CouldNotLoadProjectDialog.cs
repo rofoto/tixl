@@ -110,7 +110,7 @@ internal sealed class CouldNotLoadProjectDialog : ModalDialog
             ImGui.SameLine();
             if (ImGui.Button("..."))
             {
-                var picked = TryPickFolder();
+                var picked = FileOperations.TryPickAbsoluteFolder();
                 if (picked != null)
                     _customFolder = picked;
             }
@@ -143,17 +143,19 @@ internal sealed class CouldNotLoadProjectDialog : ModalDialog
                 FormInputs.AddVerticalSpace(2);
             }
 
+            AlignCtaButtons("Cancel", "Move and Restart");
+            if (CustomComponents.DrawCtaButton("Cancel", Icon.None, CustomComponents.ButtonStates.Default))
+                ImGui.CloseCurrentPopup();
+
+            ImGui.SameLine();
             if (CustomComponents.DrawCtaButton("Move and Restart", isEnabled: targetValid && _conflictingTargets.Count == 0))
             {
                 _resultMessage = TryMoveAndRestart(targetFolder!);
             }
-
-            ImGui.SameLine();
-            if (CustomComponents.DrawCtaButton("Cancel", Icon.None, CustomComponents.ButtonStates.Default))
-                ImGui.CloseCurrentPopup();
         }
         else
         {
+            AlignCtaButtons("Close");
             if (CustomComponents.DrawCtaButton("Close", Icon.None, CustomComponents.ButtonStates.Default))
                 ImGui.CloseCurrentPopup();
         }
@@ -413,27 +415,6 @@ internal sealed class CouldNotLoadProjectDialog : ModalDialog
         catch (Exception e)
         {
             Log.Warning($"Could not clean up \"{folder}\": {e.Message}");
-        }
-    }
-
-    private static string? TryPickFolder()
-    {
-        try
-        {
-            using var folderBrowser = EditorUi.Instance.CreateFilePicker();
-            folderBrowser.ValidateNames = false;
-            folderBrowser.CheckFileExists = false;
-            folderBrowser.CheckPathExists = true;
-            folderBrowser.FileName = "Folder Selection.";
-            if (!folderBrowser.ChooseFile())
-                return null;
-
-            return Path.GetDirectoryName(folderBrowser.FileName);
-        }
-        catch (Exception e)
-        {
-            Log.Warning("Couldn't open folder picker: " + e.Message);
-            return null;
         }
     }
 

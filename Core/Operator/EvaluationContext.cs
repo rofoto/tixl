@@ -4,11 +4,12 @@ using T3.Core.Animation;
 using T3.Core.DataTypes;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Operator.Interfaces;
+using T3.Core.Output.Rendering;
 using T3.Core.Rendering;
 using T3.Core.Rendering.Material;
 using T3.Core.Utils;
-using T3.Core.Utils.Geometry;
-using Buffer = SharpDX.Direct3D11.Buffer;
+using T3.Core.Utils.Math3d;
+using Buffer = T3.Graphics.Compat.Buffer;
 using Texture2D = T3.Core.DataTypes.Texture2D;
 
 namespace T3.Core.Operator;
@@ -47,12 +48,16 @@ public sealed class EvaluationContext
             
         LocalTime = Playback.TimeInBars;
         LocalFxTime = Playback.FxTimeInBars;
-        PointLights.Clear();
+        Lights.Clear();
         FloatVariables.Clear();
         BoolVariables.Clear();
         IntVariables.Clear();
         ObjectVariables.Clear();
         StringVariables.Clear();
+        RenderPass = default;
+        PreviewOverlay = default;
+        ShadowMap = null;
+        ShadowParameters = ShadowSettings.DefaultParameterBuffer;
             
         PbrContextSettings.SetDefaultToContext(this);
     }
@@ -72,16 +77,22 @@ public sealed class EvaluationContext
         return true;
     }
 
+    /// <summary>
+    /// Renders through the editor's viewer camera (or another <see cref="ICamera"/>) with its roll and field of view,
+    /// built like <see cref="CameraDefinition.BuildProjectionMatrices"/> so the view matches the scene camera it took
+    /// over from.
+    /// </summary>
     public void SetViewFromCamera(ICamera camera)
     {
-        var fov = GraphicsMath.DefaultCamFovDegrees.ToRadians();
+        var fov = camera is ViewCamera viewCamera ? viewCamera.FieldOfView : camera.CameraDefinition.FieldOfView;
+        if (!(fov > 0))
+            fov = GraphicsMath.DefaultCamFovDegrees.ToRadians();
+
         var aspectRatio = (float)RequestedResolution.Width / RequestedResolution.Height;
         CameraToClipSpace = GraphicsMath.PerspectiveFovRH(fov, aspectRatio, 0.01f, 1000);
 
-        Vector3 eye = new Vector3(camera.CameraPosition.X, camera.CameraPosition.Y, camera.CameraPosition.Z);
-        Vector3 target = new Vector3(camera.CameraTarget.X, camera.CameraTarget.Y, camera.CameraTarget.Z);
-        Vector3 up = VectorT3.Up;
-        WorldToCamera = GraphicsMath.LookAtRH(eye, target, up);
+        var rollRotation = Matrix4x4.CreateFromAxisAngle(Vector3.UnitZ, -camera.CameraRoll * MathUtils.ToRad);
+        WorldToCamera = GraphicsMath.LookAtRH(camera.CameraPosition, camera.CameraTarget, VectorT3.Up) * rollRotation;
 
         ObjectToWorld = Matrix4x4.Identity;
     }
@@ -120,6 +131,144 @@ public sealed class EvaluationContext
         
     public Int2 RequestedResolution { get; set; }
 
+    /// <summary>
+    /// Raised when the requested resolution changes for a pull or for an op's subgraph. [RequestedResolution] ops
+    /// cache their outputs and re-evaluate only after this, so whoever sets a resolution reports it through
+    /// <see cref="NotifyPullResolution"/> or <see cref="NotifyResolutionWrite"/>.
+    /// </summary>
+    public static event Action RequestedResolutionChanged;
+
+    /// <summary>
+    /// Call before invalidating a graph that this context pulls from outside (an output window, a preview).
+    /// </summary>
+    public void NotifyPullResolution()
+    {
+        NotifyPullResolution(ref _lastPulledResolution, ref _lastPullFrame, RequestedResolution);
+    }
+
+    /// <summary>
+    /// For code that pulls graphs from outside, with one state per view (or per graph, when one context pulls
+    /// several at different sizes). A view pulling every frame reports a change only when its own size changes, even
+    /// while other views pull at other sizes; an op instance they share notices the alternating sizes itself.
+    /// A view resuming after a frame without a pull (a hover preview, a reappearing window) can't know at which size
+    /// shared ops were cached meanwhile: it reports a change if any view pulled at another size in this or the
+    /// previous frame, or if no view pulled at all.
+    /// </summary>
+    public static void NotifyPullResolution(ref Int2 lastResolution, ref int lastPullFrame, Int2 resolution)
+    {
+        var frame = OutputFrame.Index;
+        var isResumed = frame - lastPullFrame > 1;
+        lastPullFrame = frame;
+
+        RollRecentPulls(frame);
+        var isChanged = isResumed
+                            ? !RecentPullsAllMatch(resolution)
+                            : resolution != lastResolution;
+        RecordRecentPull(resolution);
+        lastResolution = resolution;
+
+        if (isChanged)
+            RequestedResolutionChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// For an op that sets the resolution for its subgraph. Restoring the outer resolution afterwards is not
+    /// reported, only a size that differs from what this op set last time. On a change it returns true, and the
+    /// caller invalidates its subgraph again before pulling it, because this frame's invalidation pass already ran.
+    /// Each writer reports at most once per frame: an instance pulled at several sizes within one frame (previews,
+    /// test warm-ups) would otherwise invalidate its whole subgraph and every resolution reader on every pull.
+    /// Resizes only need to be noticed once per frame.
+    /// </summary>
+    public static bool NotifyResolutionWrite(ref Int2 lastWritten, ref int lastWriteFrame, Int2 resolution)
+    {
+        var frame = OutputFrame.Index;
+        if (frame == lastWriteFrame)
+            return false;
+
+        lastWriteFrame = frame;
+        if (resolution == lastWritten)
+            return false;
+
+        lastWritten = resolution;
+        RequestedResolutionChanged?.Invoke();
+        return true;
+    }
+
+    private static void RollRecentPulls(int frame)
+    {
+        if (frame == _recentPullsFrame)
+            return;
+
+        if (frame == _recentPullsFrame + 1)
+        {
+            Array.Copy(_currentFramePulls, _previousFramePulls, _currentFramePullCount);
+            _previousFramePullCount = _currentFramePullCount;
+            _previousFramePullsOverflowed = _currentFramePullsOverflowed;
+        }
+        else
+        {
+            _previousFramePullCount = 0;
+            _previousFramePullsOverflowed = false;
+        }
+
+        _currentFramePullCount = 0;
+        _currentFramePullsOverflowed = false;
+        _recentPullsFrame = frame;
+    }
+
+    /** False when nothing was pulled recently or a size was dropped, because then the cached size is unknown. */
+    private static bool RecentPullsAllMatch(Int2 resolution)
+    {
+        if (_previousFramePullsOverflowed || _currentFramePullsOverflowed)
+            return false;
+
+        if (_previousFramePullCount + _currentFramePullCount == 0)
+            return false;
+
+        for (var index = 0; index < _previousFramePullCount; index++)
+        {
+            if (_previousFramePulls[index] != resolution)
+                return false;
+        }
+
+        for (var index = 0; index < _currentFramePullCount; index++)
+        {
+            if (_currentFramePulls[index] != resolution)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void RecordRecentPull(Int2 resolution)
+    {
+        for (var index = 0; index < _currentFramePullCount; index++)
+        {
+            if (_currentFramePulls[index] == resolution)
+                return;
+        }
+
+        if (_currentFramePullCount == _currentFramePulls.Length)
+        {
+            _currentFramePullsOverflowed = true;
+            return;
+        }
+
+        _currentFramePulls[_currentFramePullCount++] = resolution;
+    }
+
+    private const int MaxDistinctPullSizesPerFrame = 8;
+    private static readonly Int2[] _currentFramePulls = new Int2[MaxDistinctPullSizesPerFrame];
+    private static readonly Int2[] _previousFramePulls = new Int2[MaxDistinctPullSizesPerFrame];
+    private static int _currentFramePullCount;
+    private static int _previousFramePullCount;
+    private static bool _currentFramePullsOverflowed;
+    private static bool _previousFramePullsOverflowed;
+    private static int _recentPullsFrame = int.MinValue / 2;
+
+    private Int2 _lastPulledResolution;
+    private int _lastPullFrame = int.MinValue / 2;
+
     public Matrix4x4 CameraToClipSpace { get; set; } = Matrix4x4.Identity;
     public Matrix4x4 WorldToCamera { get; set; } = Matrix4x4.Identity;
     public Matrix4x4 ObjectToWorld { get; set; } = Matrix4x4.Identity;
@@ -127,6 +276,12 @@ public sealed class EvaluationContext
         
     // Render settings
     public Buffer FogParameters { get; set; } = FogSettings.DefaultSettingsBuffer;
+
+    /// <summary>Shadow map of the enclosing [SetShadow] for draws that receive shadows; null outside one.</summary>
+    public T3.Graphics.Compat.ShaderResourceView ShadowMap { get; set; }
+
+    /// <summary>Constant buffer with the <see cref="ShadowSettings.ShadowParameters"/> that belong to <see cref="ShadowMap"/>.</summary>
+    public Buffer ShadowParameters { get; set; } = ShadowSettings.DefaultParameterBuffer;
         
     //public PbrMaterialTextures PbrMaterialTextures { get; set; } = new();
     public PbrMaterial PbrMaterial { get; set; }
@@ -137,7 +292,7 @@ public sealed class EvaluationContext
     /// </summary>
     public Dictionary<string, Texture2D> ContextTextures { get; set; } = new(10);
     // public Texture2D PrbPrefilteredSpecular { get; set; }
-    public PointLightStack PointLights { get; } = new();
+    public LightStack Lights { get; } = new();
         
     /// <summary>
     /// This should be set by RenderTargets and other ops can could be directly used by SetFog.
@@ -172,6 +327,15 @@ public sealed class EvaluationContext
     public StructuredList IteratedList { get; set; }
     public int IteratedListIndex { get; set; }
     public bool BypassCameras { get; set; }
+
+    /// <summary>
+    /// State of the render pass being evaluated. A field, so writers can change one member in place; they save the
+    /// whole struct before and restore it after their subtree. See <see cref="RenderPassState"/>.
+    /// </summary>
+    public RenderPassState RenderPass;
+
+    /// <summary>Overlays and the selected or hovered elements an output window asks its preview to draw; see [GetPreviewState].</summary>
+    public PreviewOverlayState PreviewOverlay;
 
     public LegacyParticleSystem LegacyParticleSystem;
     public ParticleSystem ParticleSystem;

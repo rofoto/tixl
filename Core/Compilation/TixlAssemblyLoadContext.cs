@@ -50,7 +50,7 @@ internal sealed partial class TixlAssemblyLoadContext : AssemblyLoadContext
     private static List<AssemblyTreeNode> CoreNodes => _coreNodes;
     public readonly string MainDirectory;
 
-    private static string ShadowCopyRootFolder => Path.Combine(FileLocations.TempFolder, "ShadowCopy");
+    private static string ShadowCopyRootFolder => Path.Combine(FileLocations.CacheDirectory, "ShadowCopy");
     private static string RootShadowCopyDir => Path.Combine(ShadowCopyRootFolder, $"{Environment.ProcessId}");
 
     private readonly string _shadowCopyDirectory;
@@ -286,6 +286,7 @@ internal sealed partial class TixlAssemblyLoadContext : AssemblyLoadContext
             if (Directory.Exists(stagingDirectory))
                 Directory.Delete(stagingDirectory, true);
 
+            FileLocations.EnsureCacheDirectory();
             Directory.CreateDirectory(stagingDirectory);
 
             foreach (var (relativePath, file) in EnumerateShadowCopyFiles(mainDirectory))
@@ -352,6 +353,10 @@ internal sealed partial class TixlAssemblyLoadContext : AssemblyLoadContext
                fileName.EndsWith(".exe") ||
                fileName.EndsWith(".pdb") ||
                fileName.EndsWith(".so") ||
+               fileName.EndsWith(".dylib") ||
+               // A versioned soname ("libavcodec.so.61") has no usable extension, and leaving it behind
+               // would strand the native half of a package whose managed half was copied.
+               fileName.Contains(".so.") ||
                fileName.EndsWith(".xml") ||
                fileName.EndsWith(".json");
     }
@@ -472,13 +477,12 @@ internal sealed partial class TixlAssemblyLoadContext : AssemblyLoadContext
 
     private Assembly? LoadCore(AssemblyName assemblyName)
     {
-        #if DEBUG
+        // Root is gone after unload, but code still running from this context (e.g. Dispose) can trigger late loads.
         if (_unloaded)
         {
             Log.Error($"{Name!}: Attempted to load assembly {assemblyName} after unload");
             return null;
         }
-        #endif
 
         var name = assemblyName.GetName();
 
@@ -591,13 +595,14 @@ internal sealed partial class TixlAssemblyLoadContext : AssemblyLoadContext
             }
         }
 
-        // check for the .so extension on linux/mac
+        // check for the platform's native extension on linux/mac
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ||
             RuntimeInformation.IsOSPlatform(OSPlatform.FreeBSD))
         {
+            var extension = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? ".dylib" : ".so";
             var unixPath = pathFullyQualified
-                               ? Path.ChangeExtension(fullPath, ".so")
-                               : Path.Combine(MainDirectory, unmanagedDllName + ".so");
+                               ? Path.ChangeExtension(fullPath, extension)
+                               : Path.Combine(MainDirectory, unmanagedDllName + extension);
 
             if (File.Exists(unixPath))
             {
@@ -613,7 +618,101 @@ internal sealed partial class TixlAssemblyLoadContext : AssemblyLoadContext
             }
         }
 
+        // NuGet keeps native dependencies under runtimes/<rid>/native/ rather than beside the managed dll, so
+        // a package like SkiaSharp resolves nowhere by the probes above. Checking the layout here makes any
+        // operator package's native dependency work, and works the same way on every platform.
+        var fromRuntimes = TryLoadFromRuntimesFolder(unmanagedDllName);
+        if (fromRuntimes != IntPtr.Zero)
+            return fromRuntimes;
+
         return IntPtr.Zero;
+    }
+
+    /// <summary>Probes the NuGet runtimes layout, most specific identifier first.</summary>
+    private IntPtr TryLoadFromRuntimesFolder(string unmanagedDllName)
+    {
+        var runtimesRoot = Path.Combine(MainDirectory, "runtimes");
+        if (!Directory.Exists(runtimesRoot))
+            return IntPtr.Zero;
+
+        var bare = Path.GetFileNameWithoutExtension(unmanagedDllName);
+
+        foreach (var rid in NativeRuntimeIdentifiers())
+        {
+            var nativeDir = Path.Combine(runtimesRoot, rid, "native");
+            if (!Directory.Exists(nativeDir))
+                continue;
+
+            foreach (var candidate in NativeFileNames(bare))
+            {
+                var path = Path.Combine(nativeDir, candidate);
+                if (!File.Exists(path))
+                    continue;
+
+                try
+                {
+                    return LoadUnmanagedDllFromPath(path);
+                }
+                catch (Exception e)
+                {
+                    Log.Error($"{Name!}: Failed to load unmanaged dll {unmanagedDllName} from {path}: {e}");
+                    return IntPtr.Zero;
+                }
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static IEnumerable<string> NativeRuntimeIdentifiers()
+    {
+        var architecture = RuntimeInformation.ProcessArchitecture switch
+                               {
+                                   Architecture.X64   => "x64",
+                                   Architecture.X86   => "x86",
+                                   Architecture.Arm64 => "arm64",
+                                   Architecture.Arm   => "arm",
+                                   _                  => null,
+                               };
+
+        if (architecture == null)
+            yield break;
+
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            yield return $"win-{architecture}";
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            yield return $"osx-{architecture}";
+
+            // Universal binaries (SkiaSharp's, for one) are published without an architecture.
+            yield return "osx";
+        }
+        else
+        {
+            // musl builds are published under their own identifier and are not interchangeable with glibc ones.
+            yield return $"linux-{architecture}";
+            yield return $"linux-musl-{architecture}";
+        }
+    }
+
+    private static IEnumerable<string> NativeFileNames(string bare)
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            yield return bare + ".dll";
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            yield return bare + ".dylib";
+            yield return "lib" + bare + ".dylib";
+        }
+        else
+        {
+            yield return bare + ".so";
+            yield return "lib" + bare + ".so";
+        }
     }
 
     private void AddDependency(AssemblyTreeNode node)

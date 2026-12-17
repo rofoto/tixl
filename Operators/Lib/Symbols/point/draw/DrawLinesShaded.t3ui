@@ -1,345 +1,407 @@
 {
   "FormatVersion": 3,
-  "Id": "6b2f5350-6bb8-4f2c-92af-6e5fc81b8a82"/*DrawLinesShaded*/,
-  "Description": "",
-  "SymbolTags": "1024",
+  "Id": "90a5794c-4cec-41e1-bd79-403b40e5666f"/*DrawLinesShaded*/,
+  "Description": "Draws lines from a point buffer as PBR-shaded tubes using the material defined by [SetMaterial].\n\nEach segment is a camera-facing quad that ray-traces a round-capped tube, so tubes stay perfectly round at any distance and joints stay round at any bend angle, for two triangles per segment. Separators (NaN points) split the buffer into separate lines.\n\nBetween points the tube runs straight. Smoothing averages each point with its neighbours to remove jaggy corners; line ends stay in place.\n\nAKA: tubes, shaded lines, pipes\n\nTips\n- For textures around the tube, few-sided or elliptic profiles, flat ends, mitered corners or faceted shading, use [DrawTubes]. It builds real geometry, so it costs more per segment.\n\nSee also: [DrawLines], [DrawRibbons], [DrawTubes], [DrawPointsShaded]",
+  "SymbolTags": "1",
   "InputUis": [
     {
-      "InputId": "05dbd5e7-7794-410a-8b01-717cb5b451fa"/*Color*/,
+      "InputId": "0295f9fc-3cef-4e93-a3a5-844c7f1d06e9"/*EnableZTest*/,
       "Position": {
-        "X": 320.34012,
-        "Y": -251.04434
-      }
-    },
-    {
-      "InputId": "0a7d68e7-e66a-466e-9ab2-bd0cd335b055"/*UvScaleFX*/,
-      "Position": {
-        "X": 600.34015,
-        "Y": 90.64743
-      }
-    },
-    {
-      "InputId": "2c273dce-e2b9-4124-a587-3b5ab721462e"/*LineWidth*/,
-      "Position": {
-        "X": 600.34015,
-        "Y": -111.04433
+        "X": 2630.4138,
+        "Y": 4424.199
       },
-      "Scale": 0.001
+      "Description": "Hides lines behind other geometry."
     },
     {
-      "InputId": "47bcd837-d4f4-40bf-b725-e10711dae0e8"/*FadeOutTooLong*/,
+      "InputId": "0b1996a0-2255-4289-a07d-7a423fafc191"/*FadeNearest*/,
       "Position": {
-        "X": 600.34015,
-        "Y": 28.955673
+        "X": 1619.0709,
+        "Y": 3754.4053
       },
-      "Min": -0.01,
+      "Description": "Lines closer to the camera than this distance fade out; they are fully visible at twice the distance. 0 disables the fade."
+    },
+    {
+      "InputId": "3082feed-8084-4248-862f-f92c75323583"/*WidthFactor*/,
+      "Position": {
+        "X": 2345.8533,
+        "Y": 3733.3735
+      },
+      "Description": "Point attribute that multiplies the width: None, F1 or F2.",
+      "DisplayAs": "SegmentedSwitch"
+    },
+    {
+      "InputId": "51a25054-678d-47f1-9de6-f7180515c178"/*ColorField*/,
+      "Position": {
+        "X": 2205.8533,
+        "Y": 3590.6753
+      },
+      "Description": "Optional field that multiplies the color depending on the world position of the tube surface."
+    },
+    {
+      "InputId": "5a4e9d51-27c0-4c85-8cd9-37d7dbc27ce3"/*EnableZWrite*/,
+      "Position": {
+        "X": 2630.4138,
+        "Y": 4459.199
+      },
+      "GroupTitle": "Draw Options",
+      "Description": "Writes the tubes to the depth buffer so they can hide geometry drawn later."
+    },
+    {
+      "InputId": "66c56537-7036-48a5-866b-3d21dc756c0e"/*Color*/,
+      "Position": {
+        "X": 1339.0709,
+        "Y": 3544.4053
+      },
+      "AddPadding": "True"
+    },
+    {
+      "InputId": "76790f65-315a-42ee-b509-d01475a79f49"/*UsePointScale*/,
+      "Position": {
+        "X": 2205.8533,
+        "Y": 3768.3735
+      },
+      "Description": "Multiplies the width with the point's Scale.x.",
+      "AddPadding": "True"
+    },
+    {
+      "InputId": "96e63ffb-bd62-4b24-8357-b27326f22898"/*FlatCaps*/,
+      "Position": {
+        "X": 1619.0709,
+        "Y": 3859.4053
+      },
+      "Description": "Cuts the lines at their joints and ends instead of rounding them. Transparent lines then no longer blend their joints twice; line ends are closed with flat discs."
+    },
+    {
+      "InputId": "bd54e934-b714-4ae8-b423-06387e977a65"/*MaxSegmentLength*/,
+      "Position": {
+        "X": 1619.0709,
+        "Y": 3824.4053
+      },
+      "Description": "Breaks lines where two points are further apart than this, like a separator, for example where a trail wraps around. 0 keeps all segments.",
+      "Min": 0.0,
       "Max": 1.0,
-      "Scale": 0.001,
       "ClampMin": true
     },
     {
-      "InputId": "510680d2-4239-49f8-bfd5-53ed57780b38"/*EnableZTest*/,
+      "InputId": "c000197c-192e-4073-a5aa-f2570933c4c8"/*Smoothing*/,
       "Position": {
-        "X": 871.5902,
-        "Y": 786.3804
+        "X": 1619.0709,
+        "Y": 3789.4053
+      },
+      "Description": "How many neighbours on each side are averaged into each point. Removes jaggy corners; 0 draws the points as they are.",
+      "Min": 0,
+      "Max": 16,
+      "Scale": 1.0,
+      "ClampMin": true
+    },
+    {
+      "InputId": "e4ae8056-00bb-4220-80fc-69457debb26c"/*Width*/,
+      "Position": {
+        "X": 1619.0709,
+        "Y": 3684.4053
+      },
+      "Description": "Diameter of the tubes in world units.",
+      "AddPadding": "True",
+      "Min": 0.0,
+      "Max": 1.0,
+      "Scale": 0.0001,
+      "ClampMin": true
+    },
+    {
+      "InputId": "f219a75c-a4ab-4e09-a5cb-ab7448101317"/*BlendMode*/,
+      "Position": {
+        "X": 2630.4138,
+        "Y": 4389.199
       }
     },
     {
-      "InputId": "5aab3b9a-42c3-4e56-91a3-1dbe8d2866a4"/*WidthFactor*/,
-      "Position": {
-        "X": 600.34015,
-        "Y": 125.6474
-      }
-    },
-    {
-      "InputId": "72b59edd-d7df-45b5-ba47-fc7a1fc50ceb"/*Texture_*/,
-      "Position": {
-        "X": -62.07837,
-        "Y": 589.85156
-      }
-    },
-    {
-      "InputId": "881099c9-2d8b-4c72-8cee-5f717ea5cbf4"/*BlendMod*/,
-      "Position": {
-        "X": 871.5902,
-        "Y": 751.3804
-      }
-    },
-    {
-      "InputId": "941ecbd9-a85b-4d70-ad01-96a56f9daf9b"/*EnableZWrite*/,
-      "Position": {
-        "X": 871.5902,
-        "Y": 821.3804
-      }
-    },
-    {
-      "InputId": "9ffb7462-b0eb-4c31-8c95-75b681f4161b"/*ShrinkWithDistance*/,
-      "Position": {
-        "X": 600.34015,
-        "Y": -76.04433
-      }
-    },
-    {
-      "InputId": "a2211be9-2945-4ed3-8de5-d6704bab36fe"/*TransitionProgress*/,
-      "Position": {
-        "X": 600.34015,
-        "Y": -41.044327
-      }
-    },
-    {
-      "InputId": "ad1cb6a8-ff4e-400a-a91f-0664f476223e"/*GPoints*/,
+      "InputId": "fe1ca570-d864-4a18-a500-d7b2311a9c78"/*GPoints*/,
       "Relevancy": "Required",
       "Position": {
-        "X": 676.48334,
-        "Y": 940.1334
-      }
-    },
-    {
-      "InputId": "c6c819e9-a876-48ae-8103-8e89f30ff22d"/*UvScale*/,
-      "Position": {
-        "X": 600.34015,
-        "Y": -6.044327
-      }
-    },
-    {
-      "InputId": "fd2ffbc0-f250-4327-97c8-1b0c98837c58"/*WrapMode*/,
-      "Position": {
-        "X": 307.142,
-        "Y": 740.35645
+        "X": 2339.4011,
+        "Y": 4189.2515
       }
     }
   ],
   "SymbolChildUis": [
     {
-      "ChildId": "07c49f4f-0ee4-45fd-a772-104c571b1500"/*_TransformsCBuffer*/,
+      "ChildId": "05ca9795-13f8-4e7f-ab7f-b6d427e64493",
+      "SymbolName": "Lib.render._dx11.api.OutputMergerStage",
       "Position": {
-        "X": 740.34015,
-        "Y": 175.65
+        "X": 2910.4138,
+        "Y": 4389.199
       }
     },
     {
-      "ChildId": "12aa0193-cbe8-451c-a69a-d53a06f2aaca"/*GetPbrParameters*/,
+      "ChildId": "0cc45b59-56ae-4eb3-960c-b9906aa03bf8",
+      "SymbolName": "Lib.render._dx11.api.Rasterizer",
       "Position": {
-        "X": 740.34015,
-        "Y": 289.92328
+        "X": 2910.4138,
+        "Y": 4328.973
       }
     },
     {
-      "ChildId": "1fa15213-61f1-4dd0-8e8f-200b003ccd52"/*FloatsToBuffer*/,
-      "Style": "Resizable",
+      "ChildId": "14da25c5-f689-4257-b46d-c0ad2d9d7379",
+      "SymbolName": "Lib.render._dx11.api.InputAssemblerStage",
+      "Position": {
+        "X": 3275.4734,
+        "Y": 3582.3838
+      }
+    },
+    {
+      "ChildId": "18269f5f-17c6-4396-84ba-6b1479a3031a",
+      "SymbolName": "Lib.render._dx11.api._TransformsCBuffer",
+      "Style": "Expanded",
       "Size": {
-        "X": 102.369125,
-        "Y": 252.4566
+        "X": 110.0,
+        "Y": 23.0
       },
       "Position": {
-        "X": 740.34015,
-        "Y": -286.04434
+        "X": 2770.4138,
+        "Y": 3694.658
       }
     },
     {
-      "ChildId": "20142e45-43a6-4f76-844c-13d2fb613015"/*RasterizerState*/,
+      "ChildId": "1acfb98f-049b-4de1-a304-6055f35a0750",
+      "SymbolName": "Types.Gfx.SamplerState",
       "Position": {
-        "X": 995.3407,
-        "Y": 639.9761
+        "X": 2770.4138,
+        "Y": 4254.658
       }
     },
     {
-      "ChildId": "21755b8a-10aa-47bd-a18f-d3e74e9775ad"/*GetBufferComponents*/,
+      "ChildId": "21545f7c-9b4a-433c-9fd5-1cb8ac8ea659",
+      "SymbolName": "Lib.render.shading._.ContextCBuffers",
       "Position": {
-        "X": 816.48334,
-        "Y": 940.1334
+        "X": 2770.4138,
+        "Y": 3799.658
       }
     },
     {
-      "ChildId": "22617a3f-ca1f-4f00-b3dc-778854227b7c"/*SetPixelAndVertexShaderStage*/,
-      "Style": "Resizable",
-      "Size": {
-        "X": 140.0,
-        "Y": 315.0
-      },
+      "ChildId": "24afc528-81a9-4f26-9834-acd41f36e3f3",
+      "SymbolName": "Lib.render._dx11.buffer.GetBufferComponents",
       "Position": {
-        "X": 1135.3407,
-        "Y": -2.158371
+        "X": 2610.4138,
+        "Y": 4024.658
       }
     },
     {
-      "ChildId": "39ab10b0-f43c-40cf-a9a6-adce0378e0c9"/*UseFallbackTexture*/,
+      "ChildId": "2afa5dd0-8b36-446a-9003-8361aee6f9d4",
+      "SymbolName": "Lib.point.usse.KeepPreviousPointBuffer",
       "Position": {
-        "X": 77.92163,
-        "Y": 589.85156
+        "X": 2310.4138,
+        "Y": 4024.658
       }
     },
     {
-      "ChildId": "3f8b5336-3006-483e-b3d6-5b9b156a25a4"/*WrappedSampler*/,
+      "ChildId": "2b6e14a9-390c-4fff-b1f0-7089bb1b5b32",
+      "SymbolName": "Types.Gfx.SamplerState",
       "Position": {
-        "X": 609.6374,
-        "Y": 611.3726
+        "X": 2770.4138,
+        "Y": 4219.658
       }
     },
     {
-      "ChildId": "4386c723-e471-4aee-9996-424da1941704"/*ClampInt*/,
+      "ChildId": "42f5dcf4-e8b7-4229-ba70-c1e69f02e681",
+      "SymbolName": "Lib.render._dx11.fxsetup.SetPixelAndVertexShaderStage",
       "Position": {
-        "X": 1183.9767,
-        "Y": 951.87506
+        "X": 2910.4138,
+        "Y": 3624.658
       }
     },
     {
-      "ChildId": "4c72b36c-b6ce-43be-a0dc-e4995fcba691"/*Vector4Components*/,
+      "ChildId": "43904151-533d-4d27-a002-7008775b001e",
+      "SymbolName": "Types.Gfx.VertexShader",
+      "Position": {
+        "X": 2770.4138,
+        "Y": 3624.658
+      }
+    },
+    {
+      "ChildId": "4525f54a-3cd4-41f2-943b-5492ba278fce",
+      "SymbolName": "Lib.render._dx11.api.FloatsToBuffer",
+      "Position": {
+        "X": 1759.0709,
+        "Y": 3509.4053
+      }
+    },
+    {
+      "ChildId": "59b5e7c6-293e-4e09-a996-67e3d29d9e45",
+      "SymbolName": "Lib.render.shading._.GetPbrParameters",
+      "Position": {
+        "X": 2339.4011,
+        "Y": 3880.0247
+      }
+    },
+    {
+      "ChildId": "62249d63-3df1-48d0-acad-a96980c49c46",
+      "SymbolName": "Lib.field.render._.GenerateShaderGraphCode",
+      "Position": {
+        "X": 2345.8533,
+        "Y": 3590.6753
+      }
+    },
+    {
+      "ChildId": "6a1f7c85-f3c0-4684-9b3d-5b42b83d55e6",
+      "SymbolName": "Lib.numbers.int.basic.MultiplyInt",
+      "Position": {
+        "X": 2770.4138,
+        "Y": 4564.948
+      }
+    },
+    {
+      "ChildId": "6f44de41-e863-4208-b0eb-262a3fc2be91",
+      "SymbolName": "Lib.numbers.int.process.IntsToBuffer",
+      "Position": {
+        "X": 2485.8533,
+        "Y": 3733.3735
+      }
+    },
+    {
+      "ChildId": "7ce7c09d-2592-4e6f-a39c-6c4d779429a3",
+      "SymbolName": "Types.Gfx.RasterizerState",
+      "Position": {
+        "X": 2770.4138,
+        "Y": 4328.973
+      }
+    },
+    {
+      "ChildId": "823d395c-ab0c-49aa-b524-7e04d3769515",
+      "SymbolName": "Types.Gfx.PixelShaderFromSource",
+      "Position": {
+        "X": 2485.8533,
+        "Y": 3590.6753
+      }
+    },
+    {
+      "ChildId": "84ce4eb2-c918-4f6a-842c-70bdf39e8fe8",
+      "SymbolName": "Lib.numbers.vec4.Vector4Components",
       "Style": "Resizable",
       "Size": {
         "X": 111.079544,
         "Y": 59.905018
       },
       "Position": {
-        "X": 600.34015,
-        "Y": -251.04434
+        "X": 1619.0709,
+        "Y": 3544.4053
       }
     },
     {
-      "ChildId": "4d8a5759-3f9e-4c6f-a986-ff3013bbf73e"/*ClampedSampler*/,
+      "ChildId": "8e5d9b88-acc7-45dd-b4dd-3faa24cb06b3",
+      "SymbolName": "Lib.flow.context.GetForegroundColor",
       "Position": {
-        "X": 609.6374,
-        "Y": 685.3389
+        "X": 1339.071,
+        "Y": 3579.4053
       }
     },
     {
-      "ChildId": "504db2ef-3933-4d34-8b8d-bfec602dda32"/*IntsToBuffer*/,
+      "ChildId": "8fc90af8-51dc-46de-bd9d-624cf76c6d1d",
+      "SymbolName": "Lib.render._dx11.buffer.GetBufferComponents",
       "Position": {
-        "X": 740.34015,
-        "Y": 90.64743
+        "X": 2339.4011,
+        "Y": 4224.2515
       }
     },
     {
-      "ChildId": "50d6b086-ab93-49fb-86cb-6fd24daaa1d0"/**6 -> VertexCount*/,
+      "ChildId": "92433fe8-7ccc-4300-894d-a31dfc2b0fcf",
+      "SymbolName": "Lib.flow.context.GetRenderPassState",
       "Position": {
-        "X": 1183.9767,
-        "Y": 986.87506
+        "X": 2460.4138,
+        "Y": 3954.658
       }
     },
     {
-      "ChildId": "7a7872c4-afe0-437d-bc4a-f30a1aca50c2"/*PickBlendMode*/,
+      "ChildId": "9a42118e-132c-4652-8f95-141c63f0cb3a",
+      "SymbolName": "Types.Gfx.DepthStencilState",
       "Position": {
-        "X": 1011.5902,
-        "Y": 751.3804
+        "X": 2770.4138,
+        "Y": 4424.199
       }
     },
     {
-      "ChildId": "84623b6e-e987-4604-8a07-92b6896455f9"/*GetForegroundColor*/,
+      "ChildId": "a77ac90a-7378-447f-9526-25324b2cac89",
+      "SymbolName": "Lib.render._dx11.api.SrvFromTexture2d",
       "Position": {
-        "X": 320.34012,
-        "Y": -216.04434
+        "X": 2479.4011,
+        "Y": 4090.0244
       }
     },
     {
-      "ChildId": "870875fe-2921-47ed-88ca-7e302d3800f1"/*VertexShader*/,
+      "ChildId": "a83af939-1ecd-419a-a047-8214ed9c0784",
+      "SymbolName": "Lib.numbers.bool.convert.BoolToInt",
       "Position": {
-        "X": 995.34064,
-        "Y": -2.158371
+        "X": 2345.8533,
+        "Y": 3768.3735
       }
     },
     {
-      "ChildId": "910a31e5-2b0b-4930-9823-1675dff70848"/*Execute*/,
+      "ChildId": "ac68c5c5-b55a-4462-9bab-b5f0a90c2a9b",
+      "SymbolName": "Lib.render._dx11.fxsetup.PickBlendMode",
+      "Position": {
+        "X": 2770.4138,
+        "Y": 4389.199
+      }
+    },
+    {
+      "ChildId": "b0491160-28e0-4908-a010-3ffd24a6a035",
+      "SymbolName": "Lib.numbers.color.BlendColors",
+      "Position": {
+        "X": 1479.0709,
+        "Y": 3544.4053
+      }
+    },
+    {
+      "ChildId": "b754aac4-2a80-402a-9d0e-a73fd2cecba4",
+      "SymbolName": "Lib.render._dx11.buffer.PickBuffer",
+      "Position": {
+        "X": 2460.4138,
+        "Y": 4024.658
+      }
+    },
+    {
+      "ChildId": "dfdaf231-e777-452c-b2b4-03f3c7ff9db6",
+      "SymbolName": "Lib.render._dx11.api.Draw",
+      "Position": {
+        "X": 2910.4138,
+        "Y": 4564.948
+      }
+    },
+    {
+      "ChildId": "ea649360-a875-47fe-9253-580df839bc85",
+      "SymbolName": "Lib.flow.Execute",
       "Style": "Resizable",
       "Size": {
-        "X": 120.182755,
-        "Y": 287.37302
+        "X": 81.28825,
+        "Y": 890.9817
       },
       "Position": {
-        "X": 1705.21,
-        "Y": 531.1429
+        "X": 3415.4734,
+        "Y": 3582.3838
       }
     },
     {
-      "ChildId": "91da8c3e-e48c-44fb-a8ee-83875cd5a2d2"/*SrvFromTexture2d*/,
+      "ChildId": "f374d539-b648-4b86-9c76-1b8e9069b48a",
+      "SymbolName": "Types.Values.Value",
       "Position": {
-        "X": 880.34,
-        "Y": 499.92328
+        "X": 1619.0709,
+        "Y": 3719.4053
       }
     },
     {
-      "ChildId": "9a230422-e4e3-4d61-8510-7f22d9208027"/*OutputMergerStage*/,
+      "ChildId": "f8432df8-b126-4b1d-86aa-6e0737d1454c",
+      "SymbolName": "Lib.numbers.bool.convert.BoolToInt",
       "Position": {
-        "X": 1151.5902,
-        "Y": 751.3804
-      }
-    },
-    {
-      "ChildId": "9cc21ba4-386f-4a83-9638-bcf54f0cbbd7"/*AddInt*/,
-      "Position": {
-        "X": 1183.9767,
-        "Y": 916.87506
-      }
-    },
-    {
-      "ChildId": "9e7a765e-1f19-45c5-83a8-e30eab880127"/*Draw*/,
-      "Position": {
-        "X": 1183.9767,
-        "Y": 1021.87506
-      }
-    },
-    {
-      "ChildId": "a0f40988-1ec6-414a-9010-548a030f990e"/*PixelShader*/,
-      "Position": {
-        "X": 995.3407,
-        "Y": 32.84163
-      }
-    },
-    {
-      "ChildId": "a74354d9-60b7-433e-a88f-8fd87d82c37c"/*SrvFromTexture2d*/,
-      "Position": {
-        "X": 217.92163,
-        "Y": 589.85156
-      }
-    },
-    {
-      "ChildId": "b646343f-f891-4fdf-9f75-dac77de5eafd"/*BlendColors*/,
-      "Position": {
-        "X": 460.34015,
-        "Y": -251.04434
-      }
-    },
-    {
-      "ChildId": "b96962fd-fe73-4f7c-bc9c-8bbd17b3c531"/*FogParameters*/,
-      "Position": {
-        "X": 740.34015,
-        "Y": 209.11005
-      }
-    },
-    {
-      "ChildId": "d825fc33-6717-4442-b5d3-cbdcc7883d47"/*Rasterizer*/,
-      "Position": {
-        "X": 1135.3407,
-        "Y": 639.9761
-      }
-    },
-    {
-      "ChildId": "ec4c22bc-e702-4aa3-baca-55393497ea03"/*LoadImage*/,
-      "Position": {
-        "X": -62.07837,
-        "Y": 624.8513
-      }
-    },
-    {
-      "ChildId": "f2f19140-60e0-49c1-a571-b85f2a15996c"/*DepthStencilState*/,
-      "Position": {
-        "X": 1011.5902,
-        "Y": 786.3804
-      }
-    },
-    {
-      "ChildId": "fbf2843f-6eb8-4c3f-adda-affd03466bba"/*InputAssemblerStage*/,
-      "Position": {
-        "X": 1705.21,
-        "Y": 496.14288
+        "X": 2345.8533,
+        "Y": 3803.3735
       }
     }
   ],
   "OutputUis": [
     {
-      "OutputId": "516f4176-8031-45b5-b8e6-d668495dc655"/*Output*/,
+      "OutputId": "666fc224-b249-4959-b07f-4a6482344a1b"/*Output*/,
       "Position": {
-        "X": 1845.21,
-        "Y": 531.1429
+        "X": 3415.4734,
+        "Y": 3757.3838
       }
     }
   ]

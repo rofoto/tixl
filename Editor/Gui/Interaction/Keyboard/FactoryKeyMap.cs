@@ -10,11 +10,14 @@ internal static class FactoryKeyMap
         List<KeyBinding> keyBindings =
             [
                 new(UserActions.Save, new KeyCombination(Key.S, ctrl: true)),
+                new(UserActions.Exit, new KeyCombination(Key.Q, ctrl: true)),
                 new(UserActions.FocusSelection, new KeyCombination(Key.F)),
                 new(UserActions.Duplicate, new KeyCombination(Key.D, ctrl: true)),
                 new(UserActions.DuplicateWithConnections, new KeyCombination(Key.D, ctrl: true, shift: true)),
                 new(UserActions.DeleteSelection, new KeyCombination(Key.Delete)),
                 new(UserActions.DeleteSelection, new KeyCombination(Key.Backspace)),
+                new(UserActions.DeleteSelectionAndConnections, new KeyCombination(Key.Delete, ctrl: true)),
+                new(UserActions.DeleteSelectionAndConnections, new KeyCombination(Key.Backspace, ctrl: true)),
                 new(UserActions.CopyToClipboard, new KeyCombination(Key.C, ctrl: true)),
                 new(UserActions.PasteFromClipboard, new KeyCombination(Key.V, ctrl: true)),
                 new(UserActions.PasteValues, new KeyCombination(Key.V, ctrl: true, shift: true)),
@@ -33,6 +36,7 @@ internal static class FactoryKeyMap
                 new(UserActions.PlaybackJumpToNextKeyframe, new KeyCombination(Key.Period)),
                 new(UserActions.PlaybackJumpToPreviousKeyframe, new KeyCombination(Key.Comma)),
                 new(UserActions.PlaybackScrubTime, new KeyCombination(Key.T)),
+                new(UserActions.ToggleIdleMotion, new KeyCombination(Key.M)),
 
                 // Timeline actions
                 new(UserActions.InsertKeyframe, new KeyCombination(Key.C)),
@@ -50,9 +54,12 @@ internal static class FactoryKeyMap
                 new(UserActions.ToggleBypassed, new KeyCombination(Key.B, shift: true)),
                 new(UserActions.Disconnect, new KeyCombination(Key.D, alt: true)),
                 new(UserActions.PinToOutputWindow, new KeyCombination(Key.P)),
+                new(UserActions.ShowInGraph, new KeyCombination(Key.P, shift: true)),
+                new(UserActions.ToggleOutputSetup, new KeyCombination(Key.O)),
                 new(UserActions.DisplayImageAsBackground, new KeyCombination(Key.P, ctrl: true)),
                 new(UserActions.ClearBackgroundImage, new KeyCombination(Key.P, ctrl: true, shift: true)),
                 new(UserActions.LayoutSelection, new KeyCombination(Key.G)),
+                new(UserActions.SelectConnectedInputs, new KeyCombination(Key.G, shift: true)),
                 new(UserActions.AddSection, new KeyCombination(Key.S, shift: true)),
                 // Alias from the annotation days - muscle memory
                 new(UserActions.AddSection, new KeyCombination(Key.A, shift: true)),
@@ -61,7 +68,10 @@ internal static class FactoryKeyMap
                 new(UserActions.SearchGraph, new KeyCombination(Key.F, ctrl: true)),
                 new(UserActions.OpenOperator, new KeyCombination(Key.I)),
                 new(UserActions.CloseOperator, new KeyCombination(Key.U)),
+                new(UserActions.OpenOperator, new KeyCombination(Key.CursorDown, alt: true)),
+                new(UserActions.CloseOperator, new KeyCombination(Key.CursorUp, alt: true)),
                 new(UserActions.RenameChild, new KeyCombination(Key.Return)),
+                new(UserActions.EditParameter, new KeyCombination(Key.S)),
                 new(UserActions.AlignSelectionLeft, new KeyCombination(Key.A, alt:true)),
 
                 // Navigation
@@ -85,6 +95,7 @@ internal static class FactoryKeyMap
 
                 // Layout and window management
                 new(UserActions.ToggleAllUiElements, new KeyCombination(Key.Esc, shift: true)),
+                new(UserActions.FocusGraphWindow, new KeyCombination(Key.Esc)),
                 new(UserActions.ToggleFullscreen, new KeyCombination(Key.F11)),
                 new(UserActions.ToggleFocusMode, new KeyCombination(Key.F12)),
                 new(UserActions.ToggleManualTestWindow, new KeyCombination(Key.T, ctrl: true, shift: true, alt: true)),
@@ -104,6 +115,8 @@ internal static class FactoryKeyMap
 
             keyBindings.Add(new KeyBinding(loadAction, new KeyCombination(numberKeys[i], ctrl: true)));
             keyBindings.Add(new KeyBinding(saveAction, new KeyCombination(numberKeys[i], ctrl: true, shift: true)));
+            keyBindings.Add(new KeyBinding(UserActions.SelectOperatorBookmark0 + i, new KeyCombination(numberKeys[i])));
+            keyBindings.Add(new KeyBinding(UserActions.SetOperatorBookmark0 + i, new KeyCombination(numberKeys[i], shift: true)));
         }
 
         var fKeys = new[] { Key.F1, Key.F2, Key.F3, Key.F4, Key.F5, Key.F6, Key.F7, Key.F8, Key.F9, Key.F10 };

@@ -6,8 +6,7 @@ tags: [projects, migration]
 added: 2026-08-26
 added-in-version: 4.3
 prerequisites:
-  - A user project in format V2 (Symbols/ folder present, build output still in root bin/obj)
-    from before this change, or any project committed earlier today.
+  - A user project in format V2 (Symbols/ folder present, build output still in root bin/obj) from before this change, or any project committed earlier today.
 ---
 
 Covers the format V2 -> V3 migration that moves build output (`bin/`, `obj/`) under `.temp/`
@@ -62,7 +61,7 @@ Restart the editor.
 ## Step: Share export carries the props file
 
 **Action:**
-Run `Share Project...` on the migrated project and inspect the resulting `.nupkg` as a zip.
+Run `Share...` on the migrated project and inspect the resulting `.nupkg` as a zip.
 
 **Expected:**
 - The archive root contains `Directory.Build.props` next to the `.csproj`, so a hand-unpacked

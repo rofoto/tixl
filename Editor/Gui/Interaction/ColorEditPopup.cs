@@ -1,10 +1,11 @@
 #nullable enable
-using System.Drawing;
+using System.Runtime.InteropServices;
 using ImGuiNET;
 using T3.Core.DataTypes;
 using T3.Core.Operator;
 using T3.Core.Operator.Slots;
 using T3.Core.Resource;
+using T3.Core.Stats;
 using T3.Core.SystemUi;
 using T3.Core.Utils;
 using T3.Editor.Gui.Input;
@@ -15,20 +16,26 @@ using T3.Editor.UiModel.InputsAndTypes;
 using T3.Editor.UiModel.ProjectHandling;
 using T3.Editor.UiModel.Selection;
 using Color = T3.Core.DataTypes.Vector.Color;
-using Point = System.Drawing.Point;
 
 namespace T3.Editor.Gui.Interaction;
 
 [HelpUiID("ColorEditor")]
 internal static class ColorEditPopup
 {
+    /// <summary>
+    /// A screen rect the popup opens beside instead of below its swatch, so it doesn't cover a larger editor
+    /// the swatch is part of. Set it around the drawing of that editor and reset it to null afterwards.
+    /// </summary>
+    public static ImRect? OpenBesideRect;
+
     public static InputEditStateFlags DrawPopup(ref Vector4 color, Vector4 previousColor)
     {
         var composition = ProjectView.Focused?.CompositionInstance;
 
         var edited = InputEditStateFlags.Nothing;
         var cColor = new Color(color);
-        ImGui.SetNextWindowSize(new Vector2(257, 360) * T3Ui.UiScaleFactor);
+        var popupSize = new Vector2(257, 356) * T3Ui.UiScaleFactor;
+        ImGui.SetNextWindowSize(popupSize);
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         var dontCloseIfColorPicking = ImGui.GetIO().KeyAlt ? ImGuiWindowFlags.Modal : ImGuiWindowFlags.None;
 
@@ -39,24 +46,34 @@ internal static class ColorEditPopup
 
         if (ImGui.BeginPopup(PopupId, dontCloseIfColorPicking))
         {
-            if (_openedId != id)
+            if (_openedId != id && OpenBesideRect is { } besideRect)
+                ImGui.SetWindowPos(GetPositionBeside(besideRect, popupSize));
+
+            if (_openedId != id || _needsUsedColorRefresh)
             {
                 _openedId = id;
+                _needsUsedColorRefresh = false;
                 ColorUsage.CollectUsedColors(composition);
             }
 
             var drawList = ImGui.GetForegroundDrawList();
+            DrawDragHandle(drawList);
             ImGui.ColorConvertRGBtoHSV(color.X, color.Y, color.Z, out var hNormalized, out var linearSaturation, out var v);
 
             var compareColor = _isHoveringColor ? _hoveredColor : (Color)previousColor;
-            _dampedCompareColor = Vector4.Max(Vector4.Lerp(_dampedCompareColor, compareColor, 0.2f), Vector4.Zero);
+            _dampedCompareColor = Vector4.Max(Vector4.Lerp(_dampedCompareColor, compareColor, MathUtils.BlendForFrame(0.2f, FrameTiming.VisualDeltaSec)),
+                                              Vector4.Zero);
             edited = DrawCircleAndSliders(ref cColor, _dampedCompareColor, ref hNormalized, ref linearSaturation, v, drawList);
             edited |= PickColor(ref cColor);
             edited |= DrawColorInputs(ref cColor, hNormalized, linearSaturation, v);
             edited |= DrawUsedColors(ref cColor);
 
             if (edited == InputEditStateFlags.ModifiedAndFinished)
-                ColorUsage.CollectUsedColors(composition);
+                _needsUsedColorRefresh = true;
+
+            // Escape in a text field only cancels that edit.
+            if (ImGui.IsKeyPressed(ImGuiKey.Escape, false) && !ImGui.GetIO().WantTextInput)
+                ImGui.CloseCurrentPopup();
 
             ImGui.EndPopup();
         }
@@ -78,6 +95,39 @@ internal static class ColorEditPopup
         color = cColor.Rgba;
         ImGui.PopStyleVar();
         return edited;
+    }
+
+    /** Right of the rect, or left of it where the display is too narrow, top-aligned and kept on the display. */
+    private static Vector2 GetPositionBeside(ImRect rect, Vector2 popupSize)
+    {
+        var gap = 4 * T3Ui.UiScaleFactor;
+        var displaySize = ImGui.GetIO().DisplaySize;
+        var x = rect.Max.X + gap + popupSize.X <= displaySize.X
+                    ? rect.Max.X + gap
+                    : rect.Min.X - gap - popupSize.X;
+        var y = MathF.Min(rect.Min.Y, displaySize.Y - popupSize.Y);
+        return new Vector2(MathF.Max(x, 0), MathF.Max(y, 0)).Floor();
+    }
+
+    /** Popups open at the mouse and can end up covering what is being colored, so the grip lets users move it aside. */
+    private static void DrawDragHandle(ImDrawListPtr drawList)
+    {
+        var scale = T3Ui.UiScaleFactor;
+        var handlePos = (ImGui.GetWindowPos() + new Vector2(6, 6) * scale).Floor();
+        var handleSize = new Vector2(Icons.FontSize);
+
+        ImGui.SetCursorScreenPos(handlePos);
+        ImGui.InvisibleButton("##moveColorPopup", handleSize);
+        var isHovered = ImGui.IsItemHovered();
+        var isActive = ImGui.IsItemActive();
+        if (isHovered || isActive)
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeAll);
+
+        if (isActive)
+            ImGui.SetWindowPos(ImGui.GetWindowPos() + ImGui.GetIO().MouseDelta);
+
+        var gripColor = isHovered || isActive ? UiColors.Text : UiColors.TextMuted.Fade(0.5f);
+        Icons.DrawIconAtScreenPosition(Icon.DragIndicator, handlePos, drawList, gripColor);
     }
 
     private static InputEditStateFlags PickColor(ref Color cColor)
@@ -120,6 +170,14 @@ internal static class ColorEditPopup
 
     private static Vector4 _dampedCompareColor;
 
+    /** How far a drag has to be pulled past the top of the brightness bar before values above 1.0 become editable. */
+    internal const float HdrUnlockDistance = 60;
+
+    internal const float MaxHdrValue = 1000;
+
+    /** Set once the current brightness drag started on an HDR value or was pulled past the unlock distance. */
+    private static bool _isHdrUnlocked;
+
     private static InputEditStateFlags DrawCircleAndSliders(ref Color cColor, Vector4 compareColor, ref float hNormalized, ref float linearSaturation,
                                                         float v,
                                                         ImDrawListPtr drawList)
@@ -130,17 +188,16 @@ internal static class ColorEditPopup
                                    out var compareValue);
 
         var edited = InputEditStateFlags.Nothing;
-        ImGui.Dummy(new Vector2(10, 10));
 
-        var wheelRadius = 209f * T3Ui.UiScaleFactor;
-        var windowPos = ImGui.GetCursorScreenPos() + new Vector2(10, 10);
+        var wheelRadius = 215f * T3Ui.UiScaleFactor;
+        var windowPos = ImGui.GetWindowPos() + new Vector2(10, 10) * T3Ui.UiScaleFactor;
         var size = new Vector2(wheelRadius, wheelRadius);
         var clampedV = v.Clamp(0, 1);
 
-        const float colorEdgeWidth = 3;
-        drawList.AddImage((IntPtr)SharedResources.ColorPickerImageSrv, windowPos - Vector2.One * colorEdgeWidth,
+        var colorEdgeWidth = 3 * T3Ui.UiScaleFactor;
+        drawList.AddImage((IntPtr)SharedResources.ColorPickerImageSrv.ImGuiTextureId, windowPos - Vector2.One * colorEdgeWidth,
                           windowPos + size + Vector2.One * colorEdgeWidth);
-        drawList.AddImage((IntPtr)SharedResources.ColorPickerImageSrv, windowPos, windowPos + size, Vector2.Zero, Vector2.One,
+        drawList.AddImage((IntPtr)SharedResources.ColorPickerImageSrv.ImGuiTextureId, windowPos, windowPos + size, Vector2.Zero, Vector2.One,
                           new Color(clampedV, clampedV, clampedV));
 
         var hueAngle = (hNormalized + 0.25f) * 2 * MathF.PI;
@@ -161,11 +218,11 @@ internal static class ColorEditPopup
             drawList.AddCircle(windowPos + pickedColorPos, 4, UiColors.ForegroundFull);
         }
 
-        ImGui.SetCursorPosX(10);
+        ImGui.SetCursorScreenPos(windowPos);
         ImGui.InvisibleButton("colorWheel", size);
         if (ImGui.IsItemActive())
         {
-            var localPosition = ImGui.GetMousePos() - windowPos - size / 2;
+            var localPosition = GetPrecisionMousePos() - windowPos - size / 2;
             edited |= InputEditStateFlags.Modified;
 
             hNormalized = (MathF.Atan2(localPosition.X, localPosition.Y) / (2 * MathF.PI) - 0.25f);
@@ -198,17 +255,54 @@ internal static class ColorEditPopup
         var borderThickness = Vector2.One* T3Ui.UiScaleFactor;
         // Draw value slider 
         {
-            var barHeight = wheelRadius;
+            // Starts below the wheel's top to leave room for the HDR hint, but ends with the wheel.
+            var hdrHintHeight = 20 * T3Ui.UiScaleFactor;
+            var barHeight = wheelRadius - hdrHintHeight;
             var barWidth = 10 * T3Ui.UiScaleFactor;
-            var pMin = windowPos + new Vector2(size.X + barWidth, 0);
+            var pMin = windowPos + new Vector2(size.X + 12 * T3Ui.UiScaleFactor, hdrHintHeight);
             var visibleBarSize = new Vector2(barWidth, barHeight);
             var pMax = pMin + visibleBarSize;
+            var hdrUnlockDistance = HdrUnlockDistance * T3Ui.UiScaleFactor;
 
-            var hrdEditEnabled = ImGui.GetIO().KeyCtrl;
-            if (hrdEditEnabled)
+            ImGui.SetCursorScreenPos(pMin - new Vector2(10, 0) * T3Ui.UiScaleFactor);
+            ImGui.InvisibleButton("intensitySlider", new Vector2(visibleBarSize.X * 4, visibleBarSize.Y));
+            if (ImGui.IsItemActivated())
             {
-                var hdrOffset = new Vector2(0, -300);
-                drawList.AddRectFilled(pMin - borderThickness + hdrOffset, pMax + borderThickness, Color.Black);
+                _isHdrUnlocked = cColor.V > 1;
+                edited |= InputEditStateFlags.Started;
+            }
+
+            var isDragging = ImGui.IsItemActive();
+            var mouseY = isDragging ? GetPrecisionMousePos().Y : ImGui.GetMousePos().Y;
+            var pullAboveBar = isDragging ? pMin.Y - mouseY : 0;
+            if (pullAboveBar >= hdrUnlockDistance)
+                _isHdrUnlocked = true;
+
+            var hdrEditEnabled = ImGui.GetIO().KeyCtrl || (isDragging && _isHdrUnlocked);
+            if (isDragging)
+            {
+                cColor.V = GetValueFromBarY(mouseY, pMin.Y, barHeight, hdrEditEnabled);
+                edited |= InputEditStateFlags.Modified;
+            }
+
+            if (ImGui.IsItemDeactivated())
+            {
+                edited |= InputEditStateFlags.Finished;
+            }
+
+            var brightColor = cColor;
+            brightColor.V = 1;
+            brightColor.A = 1;
+
+            if (hdrEditEnabled)
+            {
+                var hdrRangeTop = pMin - new Vector2(0, 300 * T3Ui.UiScaleFactor);
+                drawList.AddRectFilled(hdrRangeTop - borderThickness, pMax + borderThickness, Color.Black);
+                drawList.AddRectFilledMultiColor(hdrRangeTop, new Vector2(pMax.X, pMin.Y),
+                                                 ImGui.ColorConvertFloat4ToU32(UiColors.ForegroundFull),
+                                                 ImGui.ColorConvertFloat4ToU32(UiColors.ForegroundFull),
+                                                 ImGui.ColorConvertFloat4ToU32(brightColor),
+                                                 ImGui.ColorConvertFloat4ToU32(brightColor));
             }
             else
             {
@@ -223,6 +317,10 @@ internal static class ColorEditPopup
                                                UiColors.ForegroundFull
                                               );
                 }
+                else
+                {
+                    DrawHdrUnlockHint(drawList, pMin, barWidth, pullAboveBar / hdrUnlockDistance);
+                }
             }
 
             if (cColor.V > 1)
@@ -232,10 +330,6 @@ internal static class ColorEditPopup
                 drawList.AddText(pMin - new Vector2(labelWidth.X+10, +20), UiColors.Text, label);
             }
 
-            var brightColor = cColor;
-            brightColor.V = 1;
-            brightColor.A = 1;
-                
             drawList.AddRectFilledMultiColor(pMin, pMax,
                                              ImGui.ColorConvertFloat4ToU32(brightColor),
                                              ImGui.ColorConvertFloat4ToU32(brightColor),
@@ -243,42 +337,18 @@ internal static class ColorEditPopup
                                              ImGui.ColorConvertFloat4ToU32(transparentColor));
 
             // Draw compare value
-            if(compareValue <= 1 || hrdEditEnabled) 
+            if(compareValue <= 1 || hdrEditEnabled) 
             {
-                var mappedHdrValue = GetYFromHdr(compareValue);
-                var handlePos = new Vector2(0, barHeight * (1 - mappedHdrValue)) + pMin;
+                var handlePos = new Vector2(pMin.X, GetBarYFromValue(compareValue, pMin.Y, barHeight));
                 drawList.AddRectFilled(handlePos, handlePos + new Vector2(barWidth + 2, 2 * T3Ui.UiScaleFactor), UiColors.ForegroundFull.Fade(0.5f));
             }
 
             // Draw indicator
-            if(cColor.V <= 1 || hrdEditEnabled) 
+            if(cColor.V <= 1 || hdrEditEnabled) 
             {
-                var mappedHdrValue = GetYFromHdr(cColor.V);
-
-                var handlePos = new Vector2(0, barHeight * (1 - mappedHdrValue)) + pMin;
+                var handlePos = new Vector2(pMin.X, GetBarYFromValue(cColor.V, pMin.Y, barHeight));
                 drawList.AddRectFilled(handlePos - borderThickness, handlePos + new Vector2(barWidth + 2, 3 * T3Ui.UiScaleFactor), UiColors.BackgroundFull);
                 drawList.AddRectFilled(handlePos, handlePos + new Vector2(barWidth + 2, 2* T3Ui.UiScaleFactor) , UiColors.ForegroundFull);
-            }
-            ImGui.SetCursorScreenPos(pMin - new Vector2(10, 0));
-            ImGui.InvisibleButton("intensitySlider", new Vector2(visibleBarSize.X * 4, visibleBarSize.Y));
-            if (ImGui.IsItemActive())
-            {
-                var clampUpperValue = hrdEditEnabled ? 100 : 1;
-                var normalizedValue = (1 - (ImGui.GetMousePos() - pMin).Y / barHeight).Clamp(float.Epsilon, clampUpperValue); 
-                normalizedValue = GetHdrYValue(normalizedValue);
-
-                cColor.V = normalizedValue.Clamp(float.Epsilon, 1000); 
-                edited |= InputEditStateFlags.Modified;
-            }
-
-            if (ImGui.IsItemActivated())
-            {
-                edited |= InputEditStateFlags.Started;
-            }
-
-            if (ImGui.IsItemDeactivated())
-            {
-                edited |= InputEditStateFlags.Finished;
             }
         }
 
@@ -317,12 +387,12 @@ internal static class ColorEditPopup
                                        handlePos + new Vector2(2 * T3Ui.UiScaleFactor, barHeight + 2), UiColors.ForegroundFull);
             }
 
-            ImGui.SetCursorScreenPos(pMin - new Vector2(0, 10));
+            ImGui.SetCursorScreenPos(pMin - new Vector2(0, 10) * T3Ui.UiScaleFactor);
 
             ImGui.InvisibleButton("alphaSlider", new Vector2(barSize.X, barSize.Y * 3));
             if (ImGui.IsItemActive())
             {
-                cColor.A = ((ImGui.GetMousePos() - pMin).X / barWidth).Clamp(0, 1);
+                cColor.A = ((GetPrecisionMousePos() - pMin).X / barWidth).Clamp(0, 1);
                 edited |= InputEditStateFlags.Modified;
             }
 
@@ -339,14 +409,86 @@ internal static class ColorEditPopup
         return edited;
     }
 
-    private static float GetYFromHdr(float value)
+    /// <summary>
+    /// Returns a virtual pointer position for the active wheel or slider. It follows the mouse, but
+    /// moves at a tenth of the speed while SHIFT is held, so toggling SHIFT mid-drag refines the value
+    /// without jumping. Must be called right after the active item was submitted.
+    /// </summary>
+    private static Vector2 GetPrecisionMousePos()
     {
-        return  value < 1 ? value : MathF.Pow((value).Clamp(0,1000), 1/3f);
+        var io = ImGui.GetIO();
+        if (ImGui.IsItemActivated())
+        {
+            _precisionMousePos = io.MousePos;
+            return _precisionMousePos;
+        }
+
+        var precisionMode = io.KeyShift;
+        _precisionMousePos += io.MouseDelta * (precisionMode ? PrecisionDragFactor : 1f);
+
+        if (precisionMode)
+        {
+            ImGui.PushFont(Fonts.FontSmall);
+            ImGui.GetForegroundDrawList().AddText(io.MousePos + new Vector2(10, 10) * T3Ui.UiScaleFactor,
+                                                  UiColors.Gray, "×0.1");
+            ImGui.PopFont();
+        }
+
+        return _precisionMousePos;
     }
-        
-    private static float GetHdrYValue(float value)
+
+    private const float PrecisionDragFactor = 0.1f;
+    private static Vector2 _precisionMousePos;
+
+    private static float GetBarYFromValue(float value, float barTop, float barHeight)
     {
-        return  value < 1 ? value : MathF.Pow((value).Clamp(0,1000), 3f);
+        if (value <= 1)
+            return barTop + barHeight * (1 - value);
+
+        return barTop - barHeight * (MathF.Pow(value.Clamp(1, MaxHdrValue), 1 / 3f) - 1);
+    }
+
+    private static float GetValueFromBarY(float y, float barTop, float barHeight, bool allowHdr)
+    {
+        if (y >= barTop || !allowHdr)
+            return (1 - (y - barTop) / barHeight).Clamp(float.Epsilon, 1);
+
+        return MathF.Pow(1 + (barTop - y) / barHeight, 3f).Clamp(1, MaxHdrValue);
+    }
+
+    /** Signals that pulling past the top of the brightness bar unlocks HDR. A barrier line shrinks as the pull approaches the unlock distance. */
+    private static void DrawHdrUnlockHint(ImDrawListPtr drawList, Vector2 barTopLeft, float barWidth, float unlockProgress)
+    {
+        var scale = T3Ui.UiScaleFactor;
+        var progress = unlockProgress.Clamp(0, 1);
+        var centerX = MathF.Round(barTopLeft.X + barWidth / 2);
+        var barTop = MathF.Round(barTopLeft.Y);
+
+        if (progress > 0)
+        {
+            var halfWidth = MathF.Round((barWidth / 2 + 7 * scale) * (1 - progress));
+            var thickness = MathF.Max(1, MathF.Round(2 * scale));
+            var lineTop = barTop - thickness - MathF.Max(1, MathF.Round(scale));
+            drawList.AddRectFilled(new Vector2(centerX - halfWidth, lineTop),
+                                   new Vector2(centerX + halfWidth, lineTop + thickness),
+                                   UiColors.ForegroundFull);
+        }
+
+        var hintColor = Color.Mix(UiColors.TextMuted, UiColors.ForegroundFull, progress);
+        var triangleBottom = barTop - 5 * scale;
+        var triangleHalfWidth = 3 * scale;
+        var triangleHeight = 3 * scale;
+        drawList.AddTriangleFilled(new Vector2(centerX - triangleHalfWidth, triangleBottom),
+                                   new Vector2(centerX, triangleBottom - triangleHeight),
+                                   new Vector2(centerX + triangleHalfWidth, triangleBottom),
+                                   hintColor);
+
+        const string label = "HDR";
+        var font = Fonts.FontSmall;
+        var labelSize = font.CalcTextSizeA(font.FontSize, float.MaxValue, 0, label);
+        var labelPos = new Vector2(MathF.Round(centerX - labelSize.X / 2),
+                                   MathF.Round(triangleBottom - triangleHeight - 1 * scale - labelSize.Y));
+        drawList.AddText(font, font.FontSize, labelPos, hintColor, label);
     }
 
     private enum ColorInputModes
@@ -391,7 +533,7 @@ internal static class ColorEditPopup
                     var hueDegrees = hNormalized * 360f;
 
                     ImGui.PushID("h");
-                    if (SingleValueEdit.Draw(ref hueDegrees, inputSize, min: 0, max: 360, clampMin: false, clampMax: false, scale: 1, format: "{0:0.0}") is InputEditStateFlags.Modified)
+                    if (IsModified(SingleValueEdit.Draw(ref hueDegrees, inputSize, min: 0, max: 360, clampMin: false, clampMax: false, scale: 1, format: "{0:0.0}"), ref edited))
                     {
                         if (hueDegrees < 360)
                         {
@@ -410,9 +552,9 @@ internal static class ColorEditPopup
 
                     ImGui.SameLine();
                     ImGui.PushID("s");
-                    if (SingleValueEdit.Draw(ref linearSaturation, inputSize, min: float.Epsilon, max: 1, clampMin: true, clampMax: true,
+                    if (IsModified(SingleValueEdit.Draw(ref linearSaturation, inputSize, min: float.Epsilon, max: 1, clampMin: true, clampMax: true,
                                              scale: 0.005f,
-                                             format: "{0:0.00}") is InputEditStateFlags.Modified)
+                                             format: "{0:0.00}"), ref edited))
                     {
                         cColor.Saturation = linearSaturation.Clamp(float.Epsilon, 1);
                         edited |= InputEditStateFlags.Modified;
@@ -422,7 +564,7 @@ internal static class ColorEditPopup
 
                     ImGui.SameLine();
                     ImGui.PushID("v");
-                if (SingleValueEdit.Draw(ref v, inputSize, min: float.Epsilon, max: 20f, clampMin: true, clampMax: false, scale: 0.005f, format: "{0:0.00}") is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref v, inputSize, min: float.Epsilon, max: 20f, clampMin: true, clampMax: false, scale: 0.005f, format: "{0:0.00}"), ref edited))
                         {
                         cColor.V = v.Clamp(float.Epsilon, 20f);
                         edited |= InputEditStateFlags.Modified;
@@ -436,7 +578,7 @@ internal static class ColorEditPopup
                 ImGui.SameLine();
                 ImGui.PushID("a");
                 var a = cColor.A;
-                if (SingleValueEdit.Draw(ref a, inputSize, min: 0, max: 1, clampMin: true, clampMax: true, scale: 0.005f, format: "{0:0.00}") is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref a, inputSize, min: 0, max: 1, clampMin: true, clampMax: true, scale: 0.005f, format: "{0:0.00}"), ref edited))
                 {
                     cColor.A = a.Clamp(0, 1);
                     edited |= InputEditStateFlags.Modified;
@@ -449,7 +591,7 @@ internal static class ColorEditPopup
             {
                 var r = cColor.R;
                 ImGui.PushID("r");
-                if (SingleValueEdit.Draw(ref r, inputSize, min: 0, max: 1, clampMin: true, clampMax: false, scale: 1) is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref r, inputSize, min: 0, max: 1, clampMin: true, clampMax: false, scale: 1), ref edited))
                 {
                     cColor.R = r;
                     edited |= InputEditStateFlags.Modified;
@@ -460,7 +602,7 @@ internal static class ColorEditPopup
                 ImGui.SameLine();
                 var g = cColor.G;
                 ImGui.PushID("g");
-                if (SingleValueEdit.Draw(ref g, inputSize, min: 0, max: 1, clampMin: true, clampMax: false, scale: 1) is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref g, inputSize, min: 0, max: 1, clampMin: true, clampMax: false, scale: 1), ref edited))
                 {
                     cColor.G = g;
                     edited |= InputEditStateFlags.Modified;
@@ -471,7 +613,7 @@ internal static class ColorEditPopup
                 ImGui.SameLine();
                 var b = cColor.B;
                 ImGui.PushID("b");
-                if (SingleValueEdit.Draw(ref b, inputSize, min: 0, max: 1, clampMin: true, clampMax: false, scale: 1) is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref b, inputSize, min: 0, max: 1, clampMin: true, clampMax: false, scale: 1), ref edited))
                 {
                     cColor.B = b;
                     edited |= InputEditStateFlags.Modified;
@@ -484,7 +626,7 @@ internal static class ColorEditPopup
                 ImGui.SameLine();
                 var a = cColor.A;
                 ImGui.PushID("a");
-                if (SingleValueEdit.Draw(ref a, inputSize, min: 0, max: 1, clampMin: true, clampMax: true, scale: 1) is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref a, inputSize, min: 0, max: 1, clampMin: true, clampMax: true, scale: 1), ref edited))
                 {
                     cColor.A = a;
                     edited |= InputEditStateFlags.Modified;
@@ -498,7 +640,7 @@ internal static class ColorEditPopup
             {
                 var r = MathF.Round(cColor.R * 255);
                 ImGui.PushID("r");
-                if (SingleValueEdit.Draw(ref r, inputSize, min: 0, max: 255, clampMin: true, clampMax: false, scale: 1, format: "{0:0}") is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref r, inputSize, min: 0, max: 255, clampMin: true, clampMax: false, scale: 1, format: "{0:0}"), ref edited))
                 {
                     cColor.R = r / 255;
                     edited |= InputEditStateFlags.Modified;
@@ -509,7 +651,7 @@ internal static class ColorEditPopup
                 ImGui.SameLine();
                 var g = MathF.Round(cColor.G * 255);
                 ImGui.PushID("g");
-                if (SingleValueEdit.Draw(ref g, inputSize, min: 0, max: 255, clampMin: true, clampMax: false, scale: 1, format: "{0:0}") is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref g, inputSize, min: 0, max: 255, clampMin: true, clampMax: false, scale: 1, format: "{0:0}"), ref edited))
                 {
                     cColor.G = g / 255;
                     edited |= InputEditStateFlags.Modified;
@@ -520,7 +662,7 @@ internal static class ColorEditPopup
                 ImGui.SameLine();
                 var b = MathF.Round(cColor.B * 255);
                 ImGui.PushID("b");
-                if (SingleValueEdit.Draw(ref b, inputSize, min: 0, max: 255, clampMin: true, clampMax: false, scale: 1, format: "{0:0}") is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref b, inputSize, min: 0, max: 255, clampMin: true, clampMax: false, scale: 1, format: "{0:0}"), ref edited))
                 {
                     cColor.B = b / 255;
                     edited |= InputEditStateFlags.Modified;
@@ -534,7 +676,7 @@ internal static class ColorEditPopup
                 var a = MathF.Round(cColor.A * 255);
                 
                 ImGui.PushID("a");
-                if (SingleValueEdit.Draw(ref a, inputSize, min: 0, max: 255, clampMin: true, clampMax: true, scale: 1, format: "{0:0}") is InputEditStateFlags.Modified)
+                if (IsModified(SingleValueEdit.Draw(ref a, inputSize, min: 0, max: 255, clampMin: true, clampMax: true, scale: 1, format: "{0:0}"), ref edited))
                 {
                     cColor.A = a / 255;
                     edited |= InputEditStateFlags.Modified;
@@ -564,6 +706,12 @@ internal static class ColorEditPopup
                     }
                 }
 
+                if (ImGui.IsItemActivated())
+                    edited |= InputEditStateFlags.Started;
+
+                if (ImGui.IsItemDeactivatedAfterEdit())
+                    edited |= InputEditStateFlags.Finished;
+
                 break;
             default:
                 throw new ArgumentOutOfRangeException();
@@ -572,6 +720,16 @@ internal static class ColorEditPopup
         ImGui.PopStyleColor();
         ImGui.PopStyleVar();
         return edited;
+    }
+
+    /// <summary>
+    /// Passes the start and end of a typed edit on to <paramref name="edited"/>, so callers can open and commit their
+    /// undo step and save, and returns whether the value changed. Without them typed values were never committed.
+    /// </summary>
+    private static bool IsModified(InputEditStateFlags state, ref InputEditStateFlags edited)
+    {
+        edited |= state & (InputEditStateFlags.Started | InputEditStateFlags.Finished);
+        return (state & InputEditStateFlags.Modified) != 0;
     }
 
     private static InputEditStateFlags DrawUsedColors(ref Color cColor)
@@ -651,7 +809,7 @@ internal static class ColorEditPopup
 
                 var min = ImGui.GetItemRectMin();
                 var max = ImGui.GetItemRectMax() - Vector2.One * T3Ui.UiScaleFactor;
-                wdl.AddText(Icons.IconFont, 13 * T3Ui.UiScaleFactor, min, new Color(0.1f), "" + (char)T3.Editor.Gui.Styling.Icon.Stripe4PxPattern);
+                Icons.DrawIconAtScreenPosition(Icon.Stripe4PxPattern, min, max - min, wdl, new Color(0.1f));
 
 
                 var isHDR = usedColor.X > 1 || usedColor.Y > 1 || usedColor.Z > 1;
@@ -743,34 +901,56 @@ internal static class ColorEditPopup
             FitViewToSelectionHandling.FitViewToSelection();
     }
 
+    /// <summary>
+    /// The screen's colour under the pointer, for the eyedropper. Reading the screen takes a platform API, and
+    /// Wayland does not let applications read it at all, so elsewhere the pick is transparent.
+    /// </summary>
     private static Color GetColorAtMousePosition()
     {
-        var pos = CoreUi.Instance.Cursor.PositionVec;
-        var x = (int)pos.X;
-        var y = (int)pos.Y;
+        if (!OperatingSystem.IsWindows())
+            return Color.Transparent;
 
-        var bounds = new Rectangle(x, y, 1, 1);
+        var pos = CoreUi.Instance.Cursor.PositionVec;
+        var screenContext = GetDC(IntPtr.Zero);
+        if (screenContext == IntPtr.Zero)
+        {
+            Log.Warning("Failed to pick color: the screen can't be read.");
+            return Color.Transparent;
+        }
+
         try
         {
-            using (var g = Graphics.FromImage(_bmp))
-                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+            // COLORREF is 0x00BBGGRR.
+            var colorRef = GetPixel(screenContext, (int)pos.X, (int)pos.Y);
+            if (colorRef == InvalidColorRef)
+                return Color.Transparent;
 
-            var c = _bmp.GetPixel(0, 0);
-
-            return new Color(c.R, c.G, c.B, c.A);
+            return new Color((byte)colorRef, (byte)(colorRef >> 8), (byte)(colorRef >> 16), (byte)255);
         }
-        catch(Exception e)
+        finally
         {
-            Log.Warning("Failed to pick color: " + e.Message);
+            ReleaseDC(IntPtr.Zero, screenContext);
         }
-        return Color.Transparent;
     }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr windowHandle);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr windowHandle, IntPtr deviceContext);
+
+    [DllImport("gdi32.dll")]
+    private static extern uint GetPixel(IntPtr deviceContext, int x, int y);
+
+    private const uint InvalidColorRef = 0xFFFFFFFF;
 
     private static Color _hoveredColor;
     private static bool _isHoveringColor;
-    private static readonly Bitmap _bmp = new(1, 1);
     public  const string PopupId =  "##colorEdit";
     private static uint _openedId;
+
+    /** The caller writes the edited color to its parameter only after the popup returns, so collecting right away would list the old color as used. */
+    private static bool _needsUsedColorRefresh;
 }
 
 internal static class ColorUsage
@@ -888,6 +1068,7 @@ internal static class ColorUsage
     /// </summary>
     private static readonly List<Vector4> _defaultColors = new() 
                                                                {
+                                                                   UiColors.StatusAttention, // TiXL's CI color
                                                                    new Vector4(0f, 0f, 0f, 1f),
                                                                    new Vector4(0.5f, 0.5f, 0.5f, 1f),
                                                                    new Vector4(1f, 1f, 1f, 1f),

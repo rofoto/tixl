@@ -1,0 +1,368 @@
+#nullable enable
+using System.Diagnostics;
+using ImGuiNET;
+using T3.Core.DataTypes;
+using T3.Core.Rendering;
+using T3.Core.Operator;
+using T3.Core.Operator.Slots;
+using T3.Editor.Gui.Input;
+using T3.Editor.Gui.OutputUi.Previews;
+using T3.Editor.Gui.Styling;
+
+namespace T3.Editor.Gui.OutputUi.GeometryViews;
+
+/// <summary>
+/// Output view for <see cref="Geometry"/>: renders polygons like [GeometryToMesh] into [VisualizeMesh] and curves
+/// like [CurvesToPoints] into [DrawLines]. A sidebar (see <see cref="PreviewSidebar"/>) lists points, vertices, edges,
+/// primitives or parts with their attributes, or shows counts, bounds and attributes. Rows selected in the table are
+/// highlighted on the render, and the hovered row's element too. The text is rebuilt only when the geometry changes.
+/// </summary>
+/// <remarks>
+/// One output UI serves every view of the output (output windows, graph background, thumbnails), so the table,
+/// selection and measured layout are kept per view. Which segment the sidebar shows is a preference shared by all.
+/// </remarks>
+internal sealed class GeometryOutputUi : OutputUi<Geometry>
+{
+    /** What one view of the output shows and has measured. */
+    private sealed class View
+    {
+        public View()
+        {
+            Sidebar = new PreviewSidebar(_sidebarState);
+            IsSelectedRow = row => TableView.IsSelected(row);
+            IsHoveredRow = row => row == TableView.HoveredRow;
+        }
+
+        public readonly PreviewSidebar Sidebar;
+        public readonly string?[] Counts = new string?[Segments.Length];
+        public bool IsPresentingRender;
+
+        public readonly GeometryStatsPanel Panel = new();
+        public readonly UnifiedGeometryTableModel Model = new();
+        public readonly GeometryTableView TableView = new();
+        public readonly GeometryElementSubset SelectedSubset = new();
+        public readonly GeometryElementSubset HoveredSubset = new();
+        public readonly Func<int, bool> IsSelectedRow;
+        public readonly Func<int, bool> IsHoveredRow;
+        public UnifiedGeometryTableModel.Domains Domain = UnifiedGeometryTableModel.Domains.Points;
+        public Geometry? LastGeometry;
+        public int LastVersion;
+
+        public string Summary = string.Empty;
+        public string? SummaryHeadline;
+        public int SummarySelectedCount = -1;
+        public UnifiedGeometryTableModel.Domains SummaryDomain;
+    }
+
+    /** What the view drawn last presents, which is what the caller asks about right after drawing. */
+    public override Type PresentedType => _lastView is { IsPresentingRender: true } ? typeof(Command) : Type;
+
+    public override IOutputUi Clone()
+    {
+        return new GeometryOutputUi
+                   {
+                       OutputDefinition = OutputDefinition,
+                       PosOnCanvas = PosOnCanvas,
+                       Size = Size
+                   };
+    }
+
+    protected override void Recompute(ISlot slot, EvaluationContext context, string viewId)
+    {
+        var view = GetView(viewId);
+        view.IsPresentingRender = false;
+
+        // The geometry is pulled through the preview, so it needn't be evaluated on its own first.
+        if (slot is Slot<Geometry> geometrySlot && view.Sidebar.ShowsPreview && !PreviewLayout.IsCompactView())
+        {
+            view.Sidebar.BeginView(context);
+            var previousOverlay = context.PreviewOverlay;
+            context.PreviewOverlay = GetPreviewOverlay(view, previousOverlay);
+            view.IsPresentingRender = _preview.Render(geometrySlot, context);
+            context.PreviewOverlay = previousOverlay;
+            view.Sidebar.EndView(context);
+            if (view.IsPresentingRender)
+                return;
+        }
+
+        EvaluateWithoutGizmos(slot, context);
+    }
+
+    protected override void DrawTypedValue(ISlot slot, string viewId)
+    {
+        if (slot is not Slot<Geometry> typedSlot)
+        {
+            Debug.Assert(false);
+            return;
+        }
+
+        var view = GetView(viewId);
+        var geometry = typedSlot.Value;
+        if (geometry == null)
+        {
+            view.LastGeometry = null;
+            view.IsPresentingRender = false;
+            CustomComponents.EmptyWindowMessage("No geometry");
+            return;
+        }
+
+        if (!ReferenceEquals(geometry, view.LastGeometry) || geometry.Version != view.LastVersion)
+        {
+            view.LastGeometry = geometry;
+            view.LastVersion = geometry.Version;
+            RebuildStats(view.Panel, geometry);
+            RebuildCounts(view.Counts, geometry);
+        }
+
+        if (PreviewLayout.IsCompactView())
+        {
+            view.IsPresentingRender = false;
+            DrawStats(view.Panel, showHeadline: true);
+            return;
+        }
+
+        var childId = slot.Parent.SymbolChildId;
+        UpdateDomain(view, geometry, childId);
+        var showsTable = TryGetDomain(view.Sidebar.Selected, out _);
+        if (showsTable || view.TableView.SelectedCount > 0)
+            view.Model.Update(geometry, view.Domain);
+
+        if (view.IsPresentingRender)
+        {
+            DrawRendered(view, viewId);
+        }
+
+        var disabledMask = geometry.Parts.Length > 0 ? 0 : 1 << PartsSegment;
+        if (!view.Sidebar.Begin(Segments, view.Counts, disabledMask))
+        {
+            view.TableView.ClearHover();
+            UpdateSummary(view);
+            PreviewLayout.DrawSummary(view.Summary);
+            return;
+        }
+
+        // A segment picked in this frame shows its table right away
+        if (UpdateDomain(view, geometry, childId))
+            view.Model.Update(geometry, view.Domain);
+
+        if (TryGetDomain(view.Sidebar.Selected, out _))
+        {
+            view.TableView.Draw(view.Model);
+        }
+        else
+        {
+            view.TableView.ClearHover();
+            DrawStats(view.Panel, showHeadline: true);
+        }
+
+        view.Sidebar.End();
+    }
+
+    /** Allocates only the first time a view shows this output; the set of view ids is small and fixed. */
+    private View GetView(string viewId)
+    {
+        if (!_views.TryGetValue(viewId, out var view))
+        {
+            view = new View();
+            _views[viewId] = view;
+        }
+
+        _lastView = view;
+        return view;
+    }
+
+    /** Into the rectangle right of the sidebar while it is open, otherwise onto the output canvas as usual. */
+    private void DrawRendered(View view, string viewId)
+    {
+        if (view.Sidebar.TryGetViewRect(out var viewRect))
+        {
+            _preview.DrawRenderedInRect(viewRect);
+            return;
+        }
+        _preview.DrawRendered(viewId);
+    }
+
+    /// <summary>The table's selected and hovered elements as small geometries for the preview to highlight.</summary>
+    private static PreviewOverlayState GetPreviewOverlay(View view, PreviewOverlayState state)
+    {
+        var geometry = view.LastGeometry;
+        if (geometry == null)
+            return state;
+
+        var tableView = view.TableView;
+        state.Selected = tableView.SelectedCount > 0
+                             ? view.SelectedSubset.Update(geometry, view.Domain, tableView.SelectionVersion, view.IsSelectedRow)
+                             : null;
+        state.Hovered = tableView.HoveredRow >= 0 && TryGetDomain(view.Sidebar.Selected, out _)
+                            ? view.HoveredSubset.Update(geometry, view.Domain, tableView.HoveredRow, view.IsHoveredRow)
+                            : null;
+        return state;
+    }
+
+    /// <returns>True when the shown domain changed.</returns>
+    private static bool UpdateDomain(View view, Geometry geometry, Guid childId)
+    {
+        var changed = false;
+        if (TryGetDomain(view.Sidebar.Selected, out var domain) && domain != view.Domain)
+        {
+            view.Domain = domain;
+            changed = true;
+        }
+
+        view.TableView.SyncSelection(childId, (int)view.Domain, UnifiedGeometryTableModel.GetRowCount(geometry, view.Domain));
+        return changed;
+    }
+
+    private static bool TryGetDomain(int segment, out UnifiedGeometryTableModel.Domains domain)
+    {
+        domain = segment switch
+                     {
+                         PointsSegment     => UnifiedGeometryTableModel.Domains.Points,
+                         VerticesSegment   => UnifiedGeometryTableModel.Domains.Vertices,
+                         EdgesSegment      => UnifiedGeometryTableModel.Domains.Edges,
+                         PrimitivesSegment => UnifiedGeometryTableModel.Domains.Primitives,
+                         _                 => UnifiedGeometryTableModel.Domains.Parts,
+                     };
+        return segment is >= PointsSegment and <= PartsSegment;
+    }
+
+    /** Element counts for the segments, rebuilt with the geometry. */
+    private static void RebuildCounts(string?[] counts, Geometry geometry)
+    {
+        counts[PointsSegment] = PreviewSidebar.FormatCount(geometry.PointCount);
+        counts[VerticesSegment] = PreviewSidebar.FormatCount(geometry.VertexCount);
+        counts[EdgesSegment] = PreviewSidebar.FormatCount(geometry.Edges.Edges.Length);
+        counts[PrimitivesSegment] = PreviewSidebar.FormatCount(geometry.PrimitiveCount);
+        counts[PartsSegment] = PreviewSidebar.FormatCount(geometry.Parts.Length);
+    }
+
+    private static void DrawStats(GeometryStatsPanel panel, bool showHeadline)
+    {
+        ImGui.BeginChild("GeometryStats");
+        ImGui.Indent(10 * T3Ui.UiScaleFactor);
+        FormInputs.AddVerticalSpace(5);
+        panel.Draw(showHeadline);
+        ImGui.Unindent(10 * T3Ui.UiScaleFactor);
+        ImGui.EndChild();
+    }
+
+    private static void RebuildStats(GeometryStatsPanel panel, Geometry geometry)
+    {
+        int polygonCount = 0, curveCount = 0, closedCurveCount = 0, triangleCount = 0;
+        for (var primitive = 0; primitive < geometry.PrimitiveCount; primitive++)
+        {
+            if (geometry.PrimitiveKind[primitive] == PrimitiveKinds.Curve)
+            {
+                curveCount++;
+                if (geometry.PrimitiveClosed[primitive])
+                    closedCurveCount++;
+
+                continue;
+            }
+
+            polygonCount++;
+            var vertices = geometry.GetPrimitiveVertexCount(primitive);
+            if (vertices >= 3)
+                triangleCount += vertices - 2;
+        }
+
+        var partCount = geometry.Parts.Length;
+        var contents = polygonCount > 0 && curveCount > 0
+                           ? $"{polygonCount:N0} polygons, {curveCount:N0} curves"
+                           : curveCount > 0
+                               ? $"{curveCount:N0} curves"
+                               : polygonCount > 0
+                                   ? $"{polygonCount:N0} polygons"
+                                   : $"{geometry.PointCount:N0} points";
+        panel.Clear(partCount > 1 ? $"{contents} in {partCount:N0} parts" : contents);
+
+        panel.AddLine("Points", $"{geometry.PointCount:N0}", UiColors.Text);
+        panel.AddLine("Vertices", $"{geometry.VertexCount:N0}", UiColors.Text);
+        if (polygonCount > 0)
+            panel.AddLine("Triangles", $"{triangleCount:N0}", UiColors.Text);
+
+        if (curveCount > 0)
+            panel.AddLine("Curves", $"{closedCurveCount:N0} of {curveCount:N0} closed", UiColors.Text);
+
+        if (geometry.PointCount > 0)
+        {
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            foreach (var p in geometry.Positions)
+            {
+                min = Vector3.Min(min, p);
+                max = Vector3.Max(max, p);
+            }
+
+            panel.AddLine("Size", GeometryStatsPanel.FormatSize(max - min), UiColors.Text);
+            panel.AddLine("Bounds", GeometryStatsPanel.FormatBounds(min, max), UiColors.Text);
+        }
+
+        if (polygonCount > 0)
+        {
+            var openEdges = 0;
+            foreach (var edge in geometry.Edges.Edges)
+            {
+                if (edge.Face1 < 0)
+                    openEdges++;
+            }
+
+            if (openEdges == 0)
+            {
+                panel.AddLine("Surface", "closed", UiColors.StatusControlled);
+            }
+            else
+            {
+                panel.AddLine("Surface", $"{openEdges:N0} open edges", UiColors.StatusAttention);
+            }
+        }
+
+        panel.SetAttributes(geometry.Attributes);
+    }
+
+    /** Rebuilt only when one of its numbers changes, so drawing stays allocation-free. */
+    private static void UpdateSummary(View view)
+    {
+        var selectedCount = view.TableView.SelectedCount;
+        var headline = view.Panel.Headline;
+        if (ReferenceEquals(view.SummaryHeadline, headline) && selectedCount == view.SummarySelectedCount && view.Domain == view.SummaryDomain)
+            return;
+
+        view.SummaryHeadline = headline;
+        view.SummarySelectedCount = selectedCount;
+        view.SummaryDomain = view.Domain;
+        view.Summary = selectedCount == 0
+                           ? headline
+                           : $"{headline}, {selectedCount:N0} {DomainLabels[(int)view.Domain]} selected";
+    }
+
+    private const int PointsSegment = 1;
+    private const int VerticesSegment = 2;
+    private const int EdgesSegment = 3;
+    private const int PrimitivesSegment = 4;
+    private const int PartsSegment = 5;
+
+    private static readonly PreviewSidebar.Segment[] Segments =
+        [
+            new(Icon.Hidden, "Hide the sidebar; the render uses the whole view."),
+            new(Icon.DomainPoints, "Points: one row per point. Curve handles are point attributes, as offsets."),
+            new(Icon.DomainVertices, "Vertices: one row per vertex, with its primitive and point.\nPer-face values like UVs often live here."),
+            new(Icon.DomainEdges, "Edges: one row per unique polygon edge, with the primitives on either side (-1 for an open edge)."),
+            new(Icon.DomainPrimitives, "Primitives: one row per polygon or curve, with its first vertex and vertex count."),
+            new(Icon.DomainParts, "Parts: one row per part, e.g. a glyph or a fracture cell."),
+            new(Icon.Info, "Stats: counts, bounds, whether the surface is closed, and the attributes."),
+        ];
+
+    private static readonly Guid PreviewSymbolId = Guid.Parse("70c1d6d4-1e97-4c9d-93c8-93702000ab5b");
+    private static readonly Guid PreviewInputId = Guid.Parse("76e0cf44-0f1a-451f-a0ce-bd5a9c2fb5ff");
+    private static readonly string[] DomainLabels = ["points", "vertices", "primitives", "edges", "parts"];
+
+    /** Shared by all geometry outputs and views, so switching ops keeps the layout. */
+    private static readonly PreviewSidebar.State _sidebarState = new();
+
+    /** Shared by the views: each renders it and draws the result before the next view renders. */
+    private readonly CommandPreview<Geometry> _preview = new(PreviewSymbolId, PreviewInputId, "_OutputPreviewGeometry");
+
+    private readonly Dictionary<string, View> _views = new();
+    private View? _lastView;
+}

@@ -205,7 +205,7 @@ internal sealed class FreeDInput : Instance<FreeDInput>, IStatusProvider, ICusto
     private static void UpdateGpuBuffer(ref BufferWithViews? buffer, Point[] array)
     {
         var num = array.Length;
-        if (num != (buffer?.Buffer.Description.SizeInBytes / Point.Stride ?? 0))
+        if (num != (buffer?.Buffer?.Description.SizeInBytes / Point.Stride ?? 0))
         {
             buffer?.Dispose();
             buffer = new BufferWithViews();
@@ -213,9 +213,9 @@ internal sealed class FreeDInput : Instance<FreeDInput>, IStatusProvider, ICusto
             ResourceManager.CreateStructuredBufferSrv(buffer.Buffer, ref buffer.Srv);
             ResourceManager.CreateStructuredBufferUav(buffer.Buffer, UnorderedAccessViewBufferFlags.None, ref buffer.Uav);
         }
-        else
+        else if (buffer?.Buffer != null)
         {
-            ResourceManager.Device.ImmediateContext.UpdateSubresource(array, buffer?.Buffer);
+            ResourceManager.Device.ImmediateContext.UpdateSubresource(array, buffer.Buffer);
         }
     }
 

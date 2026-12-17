@@ -39,11 +39,12 @@ internal static class GraphContextMenu
         Disabled, Bypassed, Disconnect, ControlSnapshots, Rename, AddComment, AlignLeft, LayoutInputs,
         DisplayMenu, DisplaySmall, DisplayResizable, DisplayExpanded, DisplayBackground, DisplayPin,
         GenerateProxy,
-        Copy, Duplicate, Paste, Delete, RenameOutput,
+        Copy, Duplicate, Paste, Delete, DeleteAndDisconnect, RenameOutput,
         MoreMenu, CopyKeyframes, CopySymbolName, CopyDependencies, DuplicateConnected, PasteValues,
         OpenFolderMenu, OpenProjectFolder, OpenResourcesFolder,
         AddNode, AddSection, AddInput, AddOutput,
         SymbolDefMenu, RenameSymbol, DuplicateAsNewType, CombineIntoNewType, SetThumbnail,
+        DeleteMissingOperator,
     }
 
     internal static void DrawContextMenuContent(GraphUiContext context, ProjectView projectView)
@@ -67,6 +68,27 @@ internal static class GraphContextMenu
                                           reserveIconColumn: false, state: muted))
         {
             UndoRedoStack.Undo();
+
+            // The undo may have removed selected ops that the rest of this menu would access.
+            ImGui.CloseCurrentPopup();
+            return;
+        }
+
+        // ----- Missing operator under the cursor ---------------------------
+        // They can't be selected, so the menu acts on the one it was opened on.
+        var posOnCanvasWhenOpened = context.View.InverseTransformPositionFloat(CustomComponents.ScreenPosOnOpeningContextMenu);
+        if (context.Layout.TryGetMissingItemAt(posOnCanvasWhenOpened, out var missingItem))
+        {
+            CustomComponents.SeparatorLine();
+            CustomComponents.DrawMenuGroupLabel(missingItem.Label + " (Missing)");
+            if (CustomComponents.DrawMenuItem((int)MenuItemIds.DeleteMissingOperator, Icon.None, "Delete Missing Operator",
+                                              null, isChecked: false, isEnabled: canModify && !isSaving,
+                                              reserveIconColumn: false, state: muted))
+            {
+                UndoRedoStack.AddAndExecute(new DeleteMissingOperatorCommand(compositionSymbolUi.Symbol.Id, missingItem.Child.Id,
+                                                                             missingItem.Label));
+                context.Layout.FlagStructureAsChanged();
+            }
         }
 
         // ----- Selection state, toggles & per-op actions -------------------
@@ -256,31 +278,10 @@ internal static class GraphContextMenu
             }
 
             if (CustomComponents.DrawMenuItem((int)MenuItemIds.SelectConnectedInputs, Icon.None, "Select Connected Inputs",
+                                              UserActions.SelectConnectedInputs.ListShortcuts(),
                                               isEnabled: someOpsSelected, reserveCheckmarkColumn: false, reserveIconColumn: false))
             {
-                var connectedIds = new HashSet<Guid>();
-                foreach (var child in selectedChildUis)
-                {
-                    Structure.CollectConnectedChildren(child.SymbolChild,
-                                                       context.CompositionInstance.Symbol,
-                                                       connectedIds);
-                }
-
-                if (connectedIds.Count > 0)
-                {
-                    context.Selector.Clear();
-                    foreach (var id in connectedIds)
-                    {
-                        if (context.CompositionInstance.Children.TryGetChildInstance(id, out var instance))
-                        {
-                            var node = instance.GetChildUi();
-                            if (node != null)
-                            {
-                                context.Selector.AddSelection(node, instance);
-                            }
-                        }
-                    }
-                }
+                Modifications.SelectConnectedInputs(context);
             }
 
             ImGui.EndMenu();
@@ -317,9 +318,10 @@ internal static class GraphContextMenu
 
         var canDelete = (someOpsSelected || selectedInputUis.Count > 0 || selectedOutputUis.Count > 0) && !isSaving;
         if (CustomComponents.DrawMenuItem((int)MenuItemIds.Delete, Icon.None, "Delete",
-                                          "Del", isChecked: false, isEnabled: canDelete, reserveIconColumn: false, state: muted))
+                                          UserActions.DeleteSelection.ListShortcuts(), isChecked: false, isEnabled: canDelete,
+                                          reserveIconColumn: false, state: muted))
         {
-            NodeActions.DeleteSelectedElements(nodeSelection, compositionSymbolUi, selectedChildUis, selectedInputUis, selectedOutputUis);
+            Modifications.DeleteSelection(context);
             context.Layout.FlagStructureAsChanged();
         }
 
@@ -478,6 +480,15 @@ internal static class GraphContextMenu
                                           state: muted))
         {
             Modifications.DuplicateWithConnections(context);
+            context.Layout.FlagStructureAsChanged();
+        }
+
+        if (CustomComponents.DrawMenuItem((int)MenuItemIds.DeleteAndDisconnect, Icon.None, "Delete and Disconnect",
+                                          UserActions.DeleteSelectionAndConnections.ListShortcuts(), isChecked: false,
+                                          isEnabled: someOpsSelected && !isSaving, reserveCheckmarkColumn: false, reserveIconColumn: false,
+                                          state: muted))
+        {
+            Modifications.DeleteSelection(context, keepConnections: false);
             context.Layout.FlagStructureAsChanged();
         }
 

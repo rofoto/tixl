@@ -1,0 +1,26 @@
+{
+  "WindowConfigs": [
+    {
+      "Title": "Variations",
+      "Visible": true
+    },
+    {
+      "Title": "Output View##0",
+      "Visible": true
+    },
+    {
+      "Title": "Graph View##1",
+      "Visible": true
+    },
+    {
+      "Title": "Parameters##1",
+      "Visible": true
+    },
+    {
+      "Title": "Help",
+      "Visible": true
+    }
+  ],
+  "ImGuiSettings": "[Window][Graph View##1]\nPos=0,36\nSize=647,1764\nCollapsed=0\nDockId=0x00000003,0\n\n[Window][Variations]\nPos=1599,1310\nSize=640,490\nCollapsed=0\nDockId=0x00000001,0\n\n[Window][Output View##0]\nPos=649,36\nSize=2231,1272\nCollapsed=0\nDockId=0x00000007,0\n\n[Window][Parameters##1]\nPos=649,1310\nSize=948,490\nCollapsed=0\nDockId=0x00000009,0\n\n[Window][Help]\nPos=2241,1310\nSize=639,490\nCollapsed=0\nDockId=0x00000002,0\n\n[Docking][Data]\nDockSpace           ID=0x08BD597D Window=0x1BBC0F80 Pos=0,36 Size=2880,1764 Split=X Selected=0x8995E68A\n  DockNode          ID=0x0000000B Parent=0x08BD597D SizeRef=201,1800 Split=Y Selected=0x42C24103\n    DockNode        ID=0x0000000D Parent=0x0000000B SizeRef=201,638 Selected=0xD41FC2E2\n    DockNode        ID=0x0000000E Parent=0x0000000B SizeRef=201,1160 Selected=0x42C24103\n  DockNode          ID=0x0000000C Parent=0x08BD597D SizeRef=2677,1800 Split=X\n    DockNode        ID=0x00000003 Parent=0x0000000C SizeRef=647,1764 CentralNode=1 HiddenTabBar=1 Selected=0x8995E68A\n    DockNode        ID=0x00000004 Parent=0x0000000C SizeRef=2231,1764 Split=Y Selected=0xC9567BC1\n      DockNode      ID=0x00000007 Parent=0x00000004 SizeRef=2231,1272 HiddenTabBar=1 Selected=0xC9567BC1\n      DockNode      ID=0x00000008 Parent=0x00000004 SizeRef=2231,490 Split=X Selected=0x35577784\n        DockNode    ID=0x00000009 Parent=0x00000008 SizeRef=948,490 HiddenTabBar=1 Selected=0x35577784\n        DockNode    ID=0x0000000A Parent=0x00000008 SizeRef=1281,490 Split=X Selected=0xB9CD16A2\n          DockNode  ID=0x00000001 Parent=0x0000000A SizeRef=640,490 HiddenTabBar=1 Selected=0xB9CD16A2\n          DockNode  ID=0x00000002 Parent=0x0000000A SizeRef=639,490 HiddenTabBar=1 Selected=0x742F3B5B\n\n",
+  "ImGuiVersion": "1.91.6"
+}

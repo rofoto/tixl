@@ -2,12 +2,14 @@
 using System.Diagnostics.CodeAnalysis;
 using T3.Core.Animation;
 using T3.Core.Audio;
+using T3.Core.Audio.Graph;
 using T3.Core.IO;
 using T3.Core.Operator;
 using T3.Core.Settings;
 using T3.Core.Resource;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.UiModel.ProjectHandling;
+using T3.Core.Audio.Input;
 
 namespace T3.Editor.Gui.Interaction.Timing;
 
@@ -16,12 +18,12 @@ public static class PlaybackUtils
     public static BpmProvider BpmProvider = BpmProvider.Instance;
     public static TapProvider TapProvider = TapProvider.Instance;
 
-    internal static void UpdatePlaybackAndSyncing()
+    /// <summary>
+    /// Declares the clips audible at the current playhead. Live playback and video export both call this,
+    /// so that an export renders what was heard: the engine frees a stream the first frame it isn't registered.
+    /// </summary>
+    internal static void RegisterAudioClips(CompositionSettings settings, IResourceConsumer? audioComposition)
     {
-        var settings = FindCompositionSettings(out var audioComposition);
-
-        WasapiAudioInput.StartFrame(settings);
-
         if (settings.Playback.AudioSource == CompositionSettings.AudioSources.ProjectSoundTrack)
         {
             // Register every clip in the composition's AudioClips list so the engine
@@ -42,6 +44,15 @@ public static class PlaybackUtils
         AudioClipCollector.RegisterAutoPlayClips(ProjectView.Focused?.CompositionInstance,
                                                  Playback.Current.TimeInBars,
                                                  Playback.Current.TimeInSecs);
+    }
+
+    internal static void UpdatePlaybackAndSyncing()
+    {
+        var settings = FindCompositionSettings(out var audioComposition);
+
+        AudioInput.StartFrame(settings);
+
+        RegisterAudioClips(settings, audioComposition);
 
         // Play "loose" audio-graph sources (whose output isn't wired into any bus) through an implicit
         // default bus, so basic audio plays without an [AudioBus] op. Wired sources go through their bus.
@@ -99,7 +110,7 @@ public static class PlaybackUtils
         Playback.Current.Settings = settings;
     }
 
-    private static CompositionSettings FindCompositionSettings(out IResourceConsumer? owner)
+    internal static CompositionSettings FindCompositionSettings(out IResourceConsumer? owner)
     {
         var composition = ProjectView.Focused?.CompositionInstance;
 

@@ -1,6 +1,7 @@
 #nullable enable
 
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using T3.Core.Operator;
 using T3.Core.Operator.Slots;
@@ -42,6 +43,11 @@ internal sealed class MagGraphLayout
     public readonly List<MagGraphConnection> MagConnections = new(127);
     public readonly Dictionary<Guid, MagGraphSection> Sections = new(63);
 
+    /// <summary>Stand-ins for children whose symbol is missing, and the connections from and to them.</summary>
+    public readonly List<MagGraphMissingItem> MissingItems = new(4);
+
+    public readonly List<MagGraphMissingConnection> MissingConnections = new(8);
+
     /// <summary>
     /// <see cref="Sections"/> ordered outermost-first, so nested sections draw on top of the
     /// sections that contain them. Rebuilt on structural changes; iterate this when drawing.
@@ -63,13 +69,16 @@ internal sealed class MagGraphLayout
             parentSymbolUi.BumpVersionCounter();
         }
 
-        if (forceUpdate || FrameStats.Last.UndoRedoTriggered || StructureFlaggedAsChanged ||
-            HasCompositionDataChanged(compositionOp.Symbol, ref _compositionModelHash))
+        var structureChanged = forceUpdate || FrameStats.Last.UndoRedoTriggered || StructureFlaggedAsChanged ||
+                               HasCompositionDataChanged(compositionOp.Symbol, ref _compositionModelHash);
+        if (structureChanged)
             RefreshDataStructure(context, parentSymbolUi);
 
         // TODO: This only needs to be done, on structural changes or when items have been moved
         UpdateConnectionLayout();
-        ComputeVerticalStackBoundaries(context.View);
+
+        if (HasItemGeometryChanged(ref _itemGeometryHash) || structureChanged)
+            ComputeVerticalStackBoundaries(context.View);
     }
 
     public void FlagStructureAsChanged()
@@ -84,7 +93,9 @@ internal sealed class MagGraphLayout
         var composition = context.CompositionInstance;
 
         _structureUpdateCycle++;
+        context.Selector.RemoveDeletedChildren();
         CollectItemReferences(composition, parentSymbolUi);
+        CollectMissingItems(composition.Symbol, parentSymbolUi);
         CollectedSections(parentSymbolUi);
         SectionTree.UpdateOwnershipFromGeometry(parentSymbolUi);
         SectionTree.UpdateCollapsedVisibility(parentSymbolUi);
@@ -92,6 +103,7 @@ internal sealed class MagGraphLayout
         UpdateConnectionSources(composition);
         UpdateVisibleItemLines(context);
         CollectConnectionReferences(composition);
+        ResolveMissingConnectionLines();
         StructureFlaggedAsChanged = false;
     }
 
@@ -337,7 +349,197 @@ internal sealed class MagGraphLayout
 
             _connectedOutputs.Add(GetConnectionSourceHash(c));
         }
+
+        // Keeps secondary outputs visible that only feed missing operators
+        foreach (var unresolved in composition.Symbol.ConnectionsOfUnresolvedChildren)
+        {
+            if (!unresolved.Connection.IsConnectedToSymbolInput)
+                _connectedOutputs.Add(GetConnectionSourceHash(unresolved.Connection));
+        }
     }
+
+    private void CollectMissingItems(Symbol compositionSymbol, SymbolUi compositionSymbolUi)
+    {
+        MissingItems.Clear();
+        MissingConnections.Clear();
+        _inputHashesWithMissingConnections.Clear();
+
+        if (!compositionSymbol.HasUnresolvedChildren)
+            return;
+
+        foreach (var child in compositionSymbol.UnresolvedChildren)
+        {
+            var missingItem = new MagGraphMissingItem { Child = child, Label = GetLabel(child) };
+            foreach (var (childId, posOnCanvas, _) in compositionSymbolUi.UnresolvedChildUiJsons)
+            {
+                if (childId != child.Id)
+                    continue;
+
+                missingItem.PosOnCanvas = posOnCanvas;
+                missingItem.HasSavedPosition = true;
+                break;
+            }
+
+            MissingItems.Add(missingItem);
+        }
+
+        foreach (var (c, multiInputIndex) in compositionSymbol.ConnectionsOfUnresolvedChildren)
+        {
+            var missingConnection = new MagGraphMissingConnection
+                                        {
+                                            SourceSlotId = c.SourceSlotId,
+                                            TargetSlotId = c.TargetSlotId,
+                                        };
+
+            if (TryGetMissingItem(c.SourceParentOrChildId, out var sourceMissingItem))
+            {
+                var outputIndex = sourceMissingItem.OutputSlotIds.IndexOf(c.SourceSlotId);
+                if (outputIndex < 0)
+                {
+                    outputIndex = sourceMissingItem.OutputSlotIds.Count;
+                    sourceMissingItem.OutputSlotIds.Add(c.SourceSlotId);
+                }
+
+                missingConnection.SourceMissingItem = sourceMissingItem;
+                missingConnection.SourceMissingOutputIndex = outputIndex;
+            }
+            else if (!Items.TryGetValue(c.IsConnectedToSymbolInput ? c.SourceSlotId : c.SourceParentOrChildId, out missingConnection.SourceItem))
+            {
+                continue;
+            }
+
+            if (TryGetMissingItem(c.TargetParentOrChildId, out var targetMissingItem))
+            {
+                missingConnection.TargetMissingItem = targetMissingItem;
+                missingConnection.TargetMissingInputLineIndex = targetMissingItem.InputSlotIds.Count;
+                targetMissingItem.InputSlotIds.Add(c.TargetSlotId);
+            }
+            else if (Items.TryGetValue(c.IsConnectedToSymbolOutput ? c.TargetSlotId : c.TargetParentOrChildId, out missingConnection.TargetItem))
+            {
+                // Inputs fed by a missing operator stay visible, like they were when it was connected,
+                // so items keep their height and the gap shows up in the graph.
+                if (!c.IsConnectedToSymbolOutput)
+                    _inputHashesWithMissingConnections.Add(MagGraphConnection.GetItemInputHash(c.TargetParentOrChildId, c.TargetSlotId, multiInputIndex));
+            }
+            else
+            {
+                continue;
+            }
+
+            MissingConnections.Add(missingConnection);
+        }
+
+        // Files without a ui entry: place the item next to something it is connected to
+        foreach (var missingConnection in MissingConnections)
+        {
+            if (missingConnection.SourceMissingItem is { HasSavedPosition: false } source && missingConnection.TargetItem != null)
+            {
+                source.PosOnCanvas = missingConnection.TargetItem.PosOnCanvas - new Vector2(MagGraphItem.Width * 1.5f, 0);
+                source.HasSavedPosition = true;
+            }
+
+            if (missingConnection.TargetMissingItem is { HasSavedPosition: false } target && missingConnection.SourceItem != null)
+            {
+                target.PosOnCanvas = missingConnection.SourceItem.PosOnCanvas + new Vector2(MagGraphItem.Width * 1.5f, 0);
+                target.HasSavedPosition = true;
+            }
+        }
+    }
+
+    private static string GetLabel(Symbol.UnresolvedChild child)
+    {
+        if (child.SymbolName == null)
+            return child.DisplayName;
+
+        var lastDotIndex = child.SymbolName.LastIndexOf('.');
+        return lastDotIndex >= 0 && lastDotIndex < child.SymbolName.Length - 1
+                   ? child.SymbolName[(lastDotIndex + 1)..]
+                   : child.SymbolName;
+    }
+
+    internal bool TryGetMissingItemAt(Vector2 posOnCanvas, [NotNullWhen(true)] out MagGraphMissingItem? missingItem)
+    {
+        foreach (var item in MissingItems)
+        {
+            if (!ImRect.RectWithSize(item.PosOnCanvas, item.Size).Contains(posOnCanvas))
+                continue;
+
+            missingItem = item;
+            return true;
+        }
+
+        missingItem = null;
+        return false;
+    }
+
+    private bool TryGetMissingItem(Guid childId, [NotNullWhen(true)] out MagGraphMissingItem? missingItem)
+    {
+        foreach (var item in MissingItems)
+        {
+            if (item.Child.Id != childId)
+                continue;
+
+            missingItem = item;
+            return true;
+        }
+
+        missingItem = null;
+        return false;
+    }
+
+    /// <summary>Finds the visible lines of the real items that missing connections start or end at.</summary>
+    private void ResolveMissingConnectionLines()
+    {
+        foreach (var missingConnection in MissingConnections)
+        {
+            if (missingConnection.SourceItem is { } sourceItem)
+            {
+                missingConnection.SourceItemVisibleIndex = 0;
+                foreach (var outputLine in sourceItem.OutputLines)
+                {
+                    if (outputLine.Id != missingConnection.SourceSlotId)
+                        continue;
+
+                    missingConnection.SourceItemVisibleIndex = outputLine.VisibleIndex;
+                    break;
+                }
+            }
+
+            if (missingConnection.TargetItem is not { } targetItem)
+                continue;
+
+            // The n-th missing line of a slot belongs to its n-th missing connection
+            var precedingCount = 0;
+            foreach (var other in MissingConnections)
+            {
+                if (other == missingConnection)
+                    break;
+
+                if (other.TargetItem == targetItem && other.TargetSlotId == missingConnection.TargetSlotId)
+                    precedingCount++;
+            }
+
+            missingConnection.TargetItemVisibleIndex = 0;
+            foreach (var inputLine in targetItem.InputLines)
+            {
+                if (inputLine.Id != missingConnection.TargetSlotId
+                    || inputLine.ConnectionState != MagGraphItem.InputLineStates.MissingConnection)
+                    continue;
+
+                missingConnection.TargetItemVisibleIndex = inputLine.VisibleIndex;
+                if (precedingCount-- == 0)
+                    break;
+            }
+        }
+    }
+
+    internal bool HasMissingConnection(Guid itemId, Guid inputId, int multiInputIndex)
+    {
+        return _inputHashesWithMissingConnections.Count > 0
+               && _inputHashesWithMissingConnections.Contains(MagGraphConnection.GetItemInputHash(itemId, inputId, multiInputIndex));
+    }
+
+    private readonly HashSet<int> _inputHashesWithMissingConnections = new();
 
     private void UpdateVisibleItemLines(GraphUiContext context)
     {
@@ -422,6 +624,32 @@ internal sealed class MagGraphLayout
     }
 
     /// <summary>
+    /// The size an operator occupies on the canvas, with all its visible input and output rows. Unlike
+    /// <see cref="Items"/>, which updates on the next frame, this also measures children added in the current one.
+    /// </summary>
+    internal static Vector2 ComputeOperatorSize(GraphUiContext context, SymbolUi.Child childUi, Instance instance)
+    {
+        var item = new MagGraphItem
+                       {
+                           Variant = MagGraphItem.Variants.Operator,
+                           Selectable = childUi,
+                           SymbolUi = instance.Symbol.GetSymbolUi(),
+                           SymbolChild = childUi.SymbolChild,
+                           InstancePath = instance.InstancePath,
+                       };
+
+        var connectedOutputs = new HashSet<int>();
+        foreach (var c in context.CompositionInstance.Symbol.Connections)
+        {
+            if (c.SourceParentOrChildId == childUi.Id && !c.IsConnectedToSymbolInput)
+                connectedOutputs.Add(GetConnectionSourceHash(c));
+        }
+
+        var lineCount = CollectVisibleLines(context, item, [], [], connectedOutputs);
+        return new Vector2(MagGraphItem.Width, MagGraphItem.LineHeight * Math.Max(1, lineCount));
+    }
+
+    /// <summary>
     /// Aggregate visible inputs and outputs into a consistent stack
     /// </summary>
     /// <remarks>
@@ -434,7 +662,7 @@ internal sealed class MagGraphLayout
         var instance = item.Instance;
         Debug.Assert(instance != null && item.SymbolUi != null);
         int visibleIndex = 0;
-        item.HasHiddenOutputs = false;
+        List<int>? hiddenOutputIndices = null;
 
         for (var inputLineIndex = 0; inputLineIndex < instance.Inputs.Count; inputLineIndex++)
         {
@@ -466,6 +694,24 @@ internal sealed class MagGraphLayout
                 var tempConnectionCount = 0; // count additional to connectionsToInput.count
                 for (var virtualSubIndex = 0; virtualSubIndex < connectionsToInput.Count + tempConnectionCount + 1; virtualSubIndex++)
                 {
+                    if (context.Layout.HasMissingConnection(item.Id, input.Id, virtualConnectionCount))
+                    {
+                        inputLines.Add(new MagGraphItem.InputLine
+                                           {
+                                               Id = input.Id,
+                                               Type = input.ValueType,
+                                               Input = input,
+                                               InputUi = inputUi,
+                                               VisibleIndex = visibleIndex,
+                                               MultiInputIndex = multiConIndex,
+                                               ConnectionState = MagGraphItem.InputLineStates.MissingConnection,
+                                           });
+                        visibleIndex++;
+                        virtualConnectionCount++;
+                        tempConnectionCount++;
+                        continue;
+                    }
+
                     if (IsDisconnectedVisibleMultiInputLine(context, item.Id, input.Id, virtualConnectionCount))
                     {
                         inputLines.Add(new MagGraphItem.InputLine
@@ -521,6 +767,21 @@ internal sealed class MagGraphLayout
             else
             {
                 var hasInputConnections = input.HasInputConnections;
+                if (!hasInputConnections && context.Layout.HasMissingConnection(item.Id, input.Id, 0))
+                {
+                    inputLines.Add(new MagGraphItem.InputLine
+                                       {
+                                           Id = input.Id,
+                                           Type = input.ValueType,
+                                           Input = input,
+                                           InputUi = inputUi,
+                                           VisibleIndex = visibleIndex,
+                                           ConnectionState = MagGraphItem.InputLineStates.MissingConnection,
+                                       });
+                    visibleIndex++;
+                    continue;
+                }
+
                 if (isRelevant || isPrimaryInput || hasInputConnections)
                 {
                     inputLines.Add(new MagGraphItem.InputLine
@@ -573,7 +834,7 @@ internal sealed class MagGraphLayout
             var isConnected = connectedOutputs != null && connectedOutputs.Contains(outputHash2);
             if (outputIndex > 0 && !isConnected)
             {
-                item.HasHiddenOutputs = true;
+                (hiddenOutputIndices ??= []).Add(outputIndex);
                 continue;
             }
 
@@ -599,6 +860,7 @@ internal sealed class MagGraphLayout
         }
 
         // Fix height
+        item.HiddenOutputIndices = hiddenOutputIndices?.ToArray() ?? Array.Empty<int>();
 
         return visibleIndex;
     }
@@ -635,7 +897,11 @@ internal sealed class MagGraphLayout
                 var targetInput = targetFromInputItem.Instance.Inputs.FirstOrDefault(i => i.Input.InputDefinition.Id == c.TargetSlotId);
                 Debug.Assert(targetInput != null);
 
-                FindVisibleIndex(targetFromInputItem, targetInput, out var targetInputIndex, out var targetMultiInputIndex);
+                if (!TryFindVisibleIndex(targetFromInputItem, targetInput, out var targetInputIndex, out var targetMultiInputIndex))
+                {
+                    ReportHiddenConnection(c, targetFromInputItem, symbolInput, targetInput);
+                    continue;
+                }
 
                 var connectionFromSymbolInput = new MagGraphConnection
                                                     {
@@ -739,7 +1005,11 @@ internal sealed class MagGraphLayout
                 continue;
             }
 
-            FindVisibleIndex(targetItem, input, out var inputLineIndex, out var multiInputIndex2);
+            if (!TryFindVisibleIndex(targetItem, input, out var inputLineIndex, out var multiInputIndex2))
+            {
+                ReportHiddenConnection(c, targetItem, output, input);
+                continue;
+            }
 
             int outputLineIndex;
             for (outputLineIndex = 0; outputLineIndex < sourceItem.OutputLines.Length; outputLineIndex++)
@@ -772,7 +1042,7 @@ internal sealed class MagGraphLayout
 
             if (!valid)
             {
-                Log.Warning($"Input line index {inputLineIndex} ouf of range?");
+                Log.Warning($"Input line index {inputLineIndex} out of range?");
                 continue;
             }
                 
@@ -786,7 +1056,28 @@ internal sealed class MagGraphLayout
     /// This method needs to be rethought and cleaned up.
     /// MultiInputIndex will always return max count?
     /// </summary>
-    private static void FindVisibleIndex(MagGraphItem targetItem, IInputSlot input, out int visibleInputIndex, out int multiInputIndex)
+    /// <summary>
+    /// Reports, once per connection, a connection that has no visible input line, usually because the editor rejected
+    /// it: its source type no longer matches the input after an operator changed a slot's type. The entry carries the
+    /// target instance, so clicking it in the log focuses the operator.
+    /// </summary>
+    private void ReportHiddenConnection(Symbol.Connection connection, MagGraphItem targetItem, ISlot? source, IInputSlot input)
+    {
+        if (!_reportedHiddenConnections.Add(connection.GetHashCode()) || targetItem.Instance == null)
+            return;
+
+        var reason = source != null && source.ValueType != input.ValueType
+                         ? $"{source.ValueType.Name} can't connect to {input.ValueType.Name}"
+                         : "the input has no visible line";
+        Log.Warning($"Connection into {targetItem.Instance.SymbolChild.ReadableName}.{input.Input.InputDefinition.Name} isn't shown: {reason}.",
+                    targetItem.Instance);
+    }
+
+    /** Connections already reported by <see cref="ReportHiddenConnection"/>, so the log isn't flooded on every layout pass. */
+    private readonly HashSet<int> _reportedHiddenConnections = new();
+
+    /// <returns>False if the input has no visible line for another connection.</returns>
+    private static bool TryFindVisibleIndex(MagGraphItem targetItem, IInputSlot input, out int visibleInputIndex, out int multiInputIndex)
     {
         // Find connected index
         multiInputIndex = 0;
@@ -797,8 +1088,9 @@ internal sealed class MagGraphLayout
             if (targetItemInputLine.Id != input.Id)
                 continue;
 
-            // Skip temp connections
-            if (targetItemInputLine.ConnectionState == MagGraphItem.InputLineStates.TempConnection)
+            // Skip temp connections and lines reserved for missing operators
+            if (targetItemInputLine.ConnectionState is MagGraphItem.InputLineStates.TempConnection
+                                                       or MagGraphItem.InputLineStates.MissingConnection)
                 continue;
 
             // Skip already connected multi-inputs slots...
@@ -810,13 +1102,40 @@ internal sealed class MagGraphLayout
             }
 
             // Is a match
-            return;
+            return true;
         }
-        Log.Warning("Input line not found?");
+
+        return false;
     }
 
-    // Reuse list to avoid allocations
+    // Reuse lists to avoid allocations
     private static readonly List<MagGraphItem> _listStackedItems = new(32);
+    private static readonly List<MagGraphItem> _itemsSortedByColumn = new(128);
+
+    private bool HasItemGeometryChanged(ref int previousHash)
+    {
+        var hash = Items.Count;
+        foreach (var item in Items.Values)
+        {
+            hash = HashCode.Combine(hash, item.PosOnCanvas, item.Size);
+        }
+
+        if (hash == previousHash)
+            return false;
+
+        previousHash = hash;
+        return true;
+    }
+
+    private static int CompareByColumnThenY(MagGraphItem a, MagGraphItem b)
+    {
+        var byColumn = MathF.Round(a.PosOnCanvas.X).CompareTo(MathF.Round(b.PosOnCanvas.X));
+        if (byColumn != 0)
+            return byColumn;
+
+        var byY = a.PosOnCanvas.Y.CompareTo(b.PosOnCanvas.Y);
+        return byY != 0 ? byY : a.Id.CompareTo(b.Id);
+    }
 
     /// <summary>
     /// This improves the layout of arc connections inputs into multiple stacked ops so they
@@ -827,7 +1146,15 @@ internal sealed class MagGraphLayout
         MagGraphItem? previousItem = null;
 
         _listStackedItems.Clear();
-        foreach (var item in Items.Values.OrderBy(i => MathF.Round(i.PosOnCanvas.X)).ThenBy(i => i.PosOnCanvas.Y))
+        _itemsSortedByColumn.Clear();
+        foreach (var item in Items.Values)
+        {
+            _itemsSortedByColumn.Add(item);
+        }
+
+        _itemsSortedByColumn.Sort(CompareByColumnThenY);
+
+        foreach (var item in _itemsSortedByColumn)
         {
             item.VerticalStackArea = item.Area;
 
@@ -980,5 +1307,6 @@ internal sealed class MagGraphLayout
     }
 
     private int _compositionModelHash;
+    private int _itemGeometryHash;
     private bool StructureFlaggedAsChanged { get; set; }
 }

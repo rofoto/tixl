@@ -11,8 +11,10 @@ using T3.Editor.Gui.MagGraph.States;
 using T3.Editor.Gui.UiHelpers;
 using T3.Editor.UiModel;
 using T3.Editor.UiModel.Commands.Graph;
+using T3.Editor.UiModel.InputsAndTypes;
 using T3.Editor.UiModel.ProjectHandling;
 using T3.Editor.UiModel.Selection;
+using T3.Editor.Skills.Training;
 
 namespace T3.Editor.Gui.MagGraph.Ui;
 
@@ -49,6 +51,7 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
     private void CompositionChangedHandler(ProjectView arg1, Guid arg2)
     {
         _context.Layout.FlagStructureAsChanged();
+        _commandClipSlotIdsBySymbol.Clear();
     }
 
     private void CompositionContentChangedHandler(ProjectView view, ProjectView.ChangeTypes changes)
@@ -58,6 +61,9 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
         {
             _context.Layout.FlagStructureAsChanged();
         }
+
+        if ((changes & ProjectView.ChangeTypes.Children) != 0)
+            _commandClipSlotIdsBySymbol.Clear();
     }
 
     private readonly ProjectView _projectView;
@@ -71,7 +77,8 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
             return;
 
         var selectionBounds = NodeSelection.GetSelectionBounds(_projectView.NodeSelection, _projectView.CompositionInstance);
-        FitAreaOnCanvas(selectionBounds);
+
+        FitAreaOnCanvas(selectionBounds, reservedTopFraction: SkillTraining.ReservedGraphTopFraction);
     }
 
     public void FlagStructureAsChanged()
@@ -83,7 +90,7 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
     {
         var areaOnCanvas = NodeSelection.GetSelectionBounds(context.Selector, context.CompositionInstance);
         areaOnCanvas.Expand(200);
-        FitAreaOnCanvas(areaOnCanvas);
+        FitAreaOnCanvas(areaOnCanvas, reservedTopFraction: SkillTraining.ReservedGraphTopFraction);
     }
 
     void IGraphView.OpenAndFocusInstance(IReadOnlyList<Guid> path)
@@ -183,6 +190,25 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
 
     public bool HasActiveInteraction => _context.StateMachine.CurrentState != GraphStates.Default;
 
+    /** For the app menu, which offers the graph's edit actions without being part of its drawing. */
+    internal GraphUiContext Context => _context;
+
+    /// <summary>Runs the layout action bound to G, as the debug bridge drives it.</summary>
+    internal bool LayoutInputsOfSelection()
+    {
+        return !HasActiveInteraction && TreeLayouting.LayoutInputsOfSelection(_context);
+    }
+
+    /// <summary>Runs the delete action bound to Del (or Ctrl+Del without <paramref name="keepConnections"/>), as the debug bridge drives it.</summary>
+    internal bool DeleteSelection(bool keepConnections)
+    {
+        if (HasActiveInteraction || _projectView.NodeSelection.Selection.Count == 0)
+            return false;
+
+        Modifications.DeleteSelection(_context, keepConnections);
+        return true;
+    }
+
     void IGraphView.Close()
     {
         _destroyed = true;
@@ -233,14 +259,47 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
         var macro = _context.StartMacroCommand("Extract parameters");
         if (shouldPushDown)
         {
-            MagItemMovement
-               .MoveSnappedItemsVertically(_context,
-                                           MagItemMovement.CollectSnappedItems(sourceItem, includeRoot: false),
-                                           sourceItem.PosOnCanvas.Y + (insertionLineIndex - 0.5f) * MagGraphItem.GridSize.Y,
-                                           MagGraphItem.GridSize.Y);
+            var yThreshold = sourceItem.PosOnCanvas.Y + (insertionLineIndex - 0.5f) * MagGraphItem.GridSize.Y;
+            MagItemMovement.MoveSnappedItemsVertically(_context,
+                                                       MagItemMovement.CollectSnappedItemsBelow(sourceItem, yThreshold),
+                                                       yThreshold,
+                                                       MagGraphItem.GridSize.Y);
         }
 
         ParameterExtraction.ExtractAsConnectedOperator(inputSlot, symbolChildUi, input, focusedItemPosOnCanvas, collectInto: macro);
+        _context.Layout.FlagStructureAsChanged();
+        _context.CompleteMacroCommand();
+    }
+
+    /** Places the new input node like an op inserted at the input row, pushing snapped items below that row down. */
+    void IGraphView.PublishAsInput(SymbolUi.Child symbolChildUi, Symbol.Child.Input input, IInputUi inputUi)
+    {
+        if (_context.StateMachine.CurrentState != GraphStates.Default)
+        {
+            Log.Debug("Can't publish input while interaction is active");
+            return;
+        }
+
+        if (!_context.Layout.Items.TryGetValue(symbolChildUi.Id, out var targetItem) || targetItem.Instance == null)
+            return;
+
+        var insertionLineIndex = InputPicking.GetInsertionLineIndex(targetItem.Instance.Inputs,
+                                                                    targetItem.InputLines,
+                                                                    input.Id,
+                                                                    out var shouldPushDown);
+
+        var macro = _context.StartMacroCommand("Publish as Input");
+        if (shouldPushDown)
+        {
+            var yThreshold = targetItem.PosOnCanvas.Y + (insertionLineIndex - 0.5f) * MagGraphItem.GridSize.Y;
+            MagItemMovement.MoveSnappedItemsVertically(_context,
+                                                       MagItemMovement.CollectSnappedItemsBelow(targetItem, yThreshold),
+                                                       yThreshold,
+                                                       MagGraphItem.GridSize.Y);
+        }
+
+        var posOnCanvas = targetItem.PosOnCanvas + new Vector2(-MagGraphItem.GridSize.X, MagGraphItem.GridSize.Y * insertionLineIndex);
+        macro.AddAndExecCommand(new PublishAsInputCommand(_context.CompositionInstance.Symbol, symbolChildUi.Id, input, inputUi, posOnCanvas));
         _context.Layout.FlagStructureAsChanged();
         _context.CompleteMacroCommand();
     }
@@ -281,12 +340,10 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
 
             if (MagItemMovement.DisconnectedInputWouldCollapseLine(connectionIn))
             {
-                var snappedItems = MagItemMovement.CollectSnappedItems(connectionIn.TargetItem);
-                snappedItems.Remove(connectionIn.TargetItem);
+                var yThreshold = connectionIn.TargetItem.PosOnCanvas.Y + MagGraphItem.GridSize.Y * (connectionIn.InputLineIndex + 0.5f);
                 MagItemMovement.MoveSnappedItemsVertically(_context,
-                                                           snappedItems,
-                                                           connectionIn.TargetItem.PosOnCanvas.Y +
-                                                           MagGraphItem.GridSize.Y * (connectionIn.InputLineIndex + 0.5f),
+                                                           MagItemMovement.CollectSnappedItemsBelow(connectionIn.TargetItem, yThreshold),
+                                                           yThreshold,
                                                            -MagGraphItem.GridSize.Y);
             }
 
@@ -402,6 +459,9 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
                 && (_context.StateMachine.CurrentState == GraphStates.Default
                     || _context.StateMachine.CurrentState == GraphStates.HoldBackground)
                 && _context.StateMachine.StateTime > 0.01f // Prevent glitches when coming from other states.
+                && !FrameStats.Last.OpenedPopupCapturedMouse
+                // Route editing takes the click; a fence already running may pass over a route point.
+                && (selectionFence.State != SelectionFence.States.Inactive || !_context.ConnectionRouting.CapturesClick)
             ;
 
         if (!shouldBeActive)
@@ -493,6 +553,23 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
                 _context.Selector.AddSelection(magSection.Section);
             }
         }
+
+        // Only drawn points: routes of deleted connections are kept for undo but stay invisible.
+        foreach (var pointId in _context.ConnectionRouting.VisiblePointIds)
+        {
+            if (!_connectionRoutes.Points.TryGetValue(pointId, out var routePoint)
+                || !boundsInCanvas.Contains(routePoint.PosOnCanvas))
+                continue;
+
+            if (selectMode == SelectionFence.SelectModes.Remove)
+            {
+                _context.Selector.DeselectNode(routePoint);
+            }
+            else
+            {
+                _context.Selector.AddSelection(routePoint);
+            }
+        }
     }    
     
     
@@ -544,6 +621,9 @@ internal sealed partial class MagGraphView : ScalableCanvas, IGraphView
 
     // ReSharper disable once FieldCanBeMadeReadOnly.Global
     public bool ShowDebug = false; //ImGui.GetIO().KeyAlt;
+
+    /** Alt while dragging a route point must not pan the canvas away under it. */
+    internal protected override bool PansWithAltDrag => !_context.ConnectionRouting.IsDraggingPoint;
 
     private Guid _lastHoverId;
     private double _hoverStartTime;

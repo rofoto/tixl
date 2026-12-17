@@ -17,7 +17,12 @@ namespace T3.Core.Resource.ShaderCompiling;
 
 public abstract partial class ShaderCompiler
 {
-    internal static bool TryCompileShaderFromSource<TShader>(ShaderCompilationArgs args, bool useCache,
+    /// <summary>
+    /// Compiles HLSL source with whichever compiler the platform uses. An operator passes itself as the owner so
+    /// its includes resolve against its package; shaders with no includes and no operator behind them - the
+    /// editor's own ImGui shaders - pass none.
+    /// </summary>
+    public static bool TryCompileShaderFromSource<TShader>(ShaderCompilationArgs args, bool useCache,
                                                              bool forceRecompile, [NotNullWhen(true)] out TShader? shader, out string reason)
         where TShader : AbstractShader
     {
@@ -39,8 +44,11 @@ public abstract partial class ShaderCompiler
             args.EntryPoint = "main";
 
         var hash = ComputeStableHash(args.SourceCode, args.EntryPoint, typeof(TShader).Name);
+        hash = AddIncludedSourcesToHash(args.SourceCode, consumer, hash, []);
         bool success = false;
+        bool loadedFromCache = false;
         byte[]? compiledBlob;
+        var diagnostics = new List<ShaderCompileFailures.Diagnostic>();
 
         if (useCache)
         {
@@ -49,6 +57,7 @@ public abstract partial class ShaderCompiler
                 if (!forceRecompile && TryLoadCached(hash, out compiledBlob, out reason))
                 {
                     success = true;
+                    loadedFromCache = true;
                     Interlocked.Increment(ref _cachedShaderCount);
                     RecordCacheOwner(hash, args.Owner);
                 }
@@ -57,7 +66,7 @@ public abstract partial class ShaderCompiler
                     // Logged before compiling so a hanging or slow shader is identifiable from the log tail
                     Log.Debug($"Compiling {args.Name} @{args.EntryPoint}...");
                     Stopwatch timer = Stopwatch.StartNew();
-                    if (Instance.CompileShaderFromSource<TShader>(args, out compiledBlob, out reason))
+                    if (Instance.CompileShaderFromSource<TShader>(args, out compiledBlob, out reason, diagnostics))
                     {
                         timer.Stop();
                         success = true;
@@ -72,7 +81,7 @@ public abstract partial class ShaderCompiler
         else
         {   
             Stopwatch timer = Stopwatch.StartNew();
-            if (Instance.CompileShaderFromSource<TShader>(args, out compiledBlob, out reason))
+            if (Instance.CompileShaderFromSource<TShader>(args, out compiledBlob, out reason, diagnostics))
             {   
                 timer.Stop();
                 reason = $"{timer.Elapsed.TotalMilliseconds:0.0}ms";
@@ -85,9 +94,14 @@ public abstract partial class ShaderCompiler
         {
             Instance.CreateShaderInstance(name, compiledBlob, out TShader s);
             shader = s; // make nullable happy
-            Log.Debug($"Compiled {name} @{args.EntryPoint} ({reason})"); 
+            if (!loadedFromCache || CoreSettings.Config.LogFileEvents)
+                Log.Debug($"Compiled {name} @{args.EntryPoint} ({reason})");
             return true;
         }
+
+        // Kept for inspection: a generated shader has no file to open afterwards, and the assembled source is
+        // the only place the offending line can be seen.
+        ShaderCompileFailures.Record(name, args.EntryPoint, reason, args.SourceCode, args.Owner, diagnostics);
 
         reason = $"Failed to compile {name}: {reason}";
         shader = null;
@@ -193,7 +207,7 @@ public abstract partial class ShaderCompiler
     public record struct ShaderCompilationArgs(
         string SourceCode, 
         string EntryPoint, 
-        IResourceConsumer Owner, 
+        IResourceConsumer? Owner, 
         string Name, 
         byte[]? OldBytecode);
 

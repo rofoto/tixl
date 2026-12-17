@@ -34,7 +34,7 @@ cbuffer Params : register(b0)
     float Variation;
 }
 
-cbuffer Params : register(b1)
+cbuffer IntParams : register(b1)
 {
     int FieldCount;
     int ColorMode;
@@ -60,11 +60,6 @@ RWStructuredBuffer<Point> ResultPoints : register(u0);
 
 sampler texSampler : register(s0);
 
-float3 fmod(float3 x, float3 y)
-{
-    return (x - y * floor(x / y));
-}
-
 [numthreads(64, 1, 1)] void main(uint3 i : SV_DispatchThreadID)
 {
     uint index = i.x;
@@ -77,11 +72,11 @@ float3 fmod(float3 x, float3 y)
 
     Point p = SourcePoints[index];
 
-    float3 totalForce;
+    float3 totalForce = 0;
     float totalWeight = 0;
 
     float4 totalColor = float4(0, 0, 0, 0);
-    float totalW;
+    float totalW = 0;
     int usedCount = 0;
 
     float noise = (hash11u(index) - 0.5) * Variation;

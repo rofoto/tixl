@@ -1,16 +1,20 @@
 #nullable enable
-using SharpDX.Direct3D11;
+using T3.Graphics.Compat;
+using T3.Editor.Gui.Windows.OutputSetup;
 using SilkWindows;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime;
 using T3.Core.Compilation;
 using T3.Core.IO;
 using T3.Core.Resource;
 using T3.Core.Resource.ShaderCompiling;
 using T3.Core.SystemUi;
+using T3.SystemUi;
 using T3.Core.Settings;
+using T3.IoServices.Midi;
 using T3.Editor.App;
 using T3.Editor.Compilation;
 using T3.Editor.Gui;
@@ -26,8 +30,9 @@ using T3.Editor.Skills.Training;
 using T3.Editor.SystemUi;
 using T3.Editor.UiContentDrawing;
 using T3.Editor.UiModel.Helpers;
-using T3.MsForms;
-using T3.SystemUi;
+using T3.Editor.UiModel.ProjectHandling;
+using SDL;
+using T3.SdlPlatform;
 using ShaderCompiler = T3.Core.Resource.ShaderCompiling.ShaderCompiler;
 
 namespace T3.Editor;
@@ -37,6 +42,9 @@ namespace T3.Editor;
 /// </summary>
 internal static class Program
 {
+    /** The last line of every cleanly closed log. Its absence marks a session that died. */
+    internal const string ShutdownCompleteMessage = "Shutdown complete";
+
     public static IUiContentDrawer? UiContentContentDrawer;
     public static Device? Device { get; private set; }
 
@@ -81,10 +89,41 @@ internal static class Program
     }
 
     [STAThread]
+    /// <summary>
+    /// An app started from the Finder gets only the system's PATH (/usr/bin:/bin:/usr/sbin:/sbin), not the
+    /// shell's, so the SDK's dotnet is invisible to Process.Start. The installer's and Homebrew's locations are
+    /// added to this process's PATH, which every child process inherits.
+    /// </summary>
+    private static void AddDotnetToPathOnMac()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+
+        var path = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
+        var folders = path.Split(':', StringSplitOptions.RemoveEmptyEntries);
+        if (folders.Any(folder => File.Exists(Path.Combine(folder, "dotnet"))))
+            return;
+
+        string[] candidates =
+            [
+                Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? string.Empty,
+                "/usr/local/share/dotnet",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet"),
+                "/opt/homebrew/bin",
+            ];
+
+        var found = candidates.FirstOrDefault(folder => folder.Length > 0 && File.Exists(Path.Combine(folder, "dotnet")));
+        if (found != null)
+            Environment.SetEnvironmentVariable("PATH", path.Length > 0 ? found + ":" + path : found);
+    }
+
     private static void Main(string[] args)
     {
         // Must run before any code that may trigger assembly resolution.
         T3.Core.Diagnostics.AssemblyLoadDiagnostics.Install();
+
+        // Background-only gen2 collections: a blocking one over a large heap would freeze rendering for many frames.
+        GCSettings.LatencyMode = GCLatencyMode.SustainedLowLatency;
 
         // Must run before anything reads FileLocations.SettingsDirectory (e.g. the log path below).
         ApplyVersionIdOverrideArg(args);
@@ -93,18 +132,46 @@ internal static class Program
         // instance's save-on-quit writes otherwise.
         WaitForPredecessorArg(args);
 
+        // Before anything starts dotnet: operator compilation and the SDK check call it by name.
+        AddDotnetToPathOnMac();
+
+        // Before anything awaits: continuations started on this thread come back to it, as under WinForms.
+        MainThreadSynchronizationContext.Install();
+
         // Not calling this first will cause exceptions...
         Console.WriteLine("Starting T3 Editor");
         Console.WriteLine("Creating EditorUi");
-        EditorUi.Instance = new MsFormsEditor();
+        EditorUi.Instance = new SdlEditorUi();
             
         var windowProvider = new SilkWindowProvider();
         var imguiContextLock = windowProvider.ContextLock;
         ImGuiWindowService.Instance = windowProvider;
-        BlockingWindow.Instance = windowProvider;
+        BlockingWindow.Instance = new SdlDialogProvider
+                                      {
+                                          WindowIconPath = Path.Combine(SharedResources.EditorResourcesDirectory, "images", "t3.ico"),
+                                      };
 
-        Console.WriteLine("Creating DX11ShaderCompiler");
-        ShaderCompiler.Instance = new DX11ShaderCompiler();
+        // Before SDL_Init: on Wayland the id is the app_id, which the desktop shell matches to the installed
+        // app.tixl.TiXL.desktop for the icon and taskbar grouping.
+        SDL3.SDL_SetAppMetadata("TiXL", VersionText, "app.tixl.TiXL");
+
+        // SDL swallows the click that focuses a window, which under click-to-focus desktops (Wayland especially)
+        // drops the first interaction after working in another application. A tool wants that click.
+        SDL3.SDL_SetHint(SDL3.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+
+        // Output windows are hidden, not closed, when their output goes away. In a macOS fullscreen Space that
+        // leaves the Space empty and the display black, so fullscreen windows stay borderless on the desktop.
+        SDL3.SDL_SetHint(SDL3.SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+
+        Cameras.Provider = new SdlCameraProvider();
+        SdlSurface.SetVulkanLibraryPath(T3.Graphics.Vulkan.VulkanLoader.FindLibraryPath());
+        if (!SDL3.SDL_Init(SDL_InitFlags.SDL_INIT_VIDEO))
+        {
+            BlockingWindow.Instance.ShowMessageBox($"Failed to initialize SDL: {SDL3.SDL_GetError()}");
+            return;
+        }
+
+        T3.IoServices.SdlGamepads.Initialize();
 
         // Console.WriteLine("Validating startup location");
         // StartupValidation.ValidateNotRunningFromSystemFolder();
@@ -118,9 +185,9 @@ internal static class Program
         var startupStopWatch = new Stopwatch();
         startupStopWatch.Start();
 
-        #if !DEBUG
+        // In every build: with a debugger attached, crashes are only logged (see CrashReporting.CrashHandler), but a
+        // session can still be shared deliberately from Help > Logs.
         CrashReporting.InitializeCrashReporting();
-        #endif
 
         ApplyWindowArgs(args);
 
@@ -139,15 +206,26 @@ internal static class Program
         Log.AddWriter(new ConsoleWriter());
         Log.AddWriter(FileWriter.CreateDefault(FileLocations.SettingsDirectory, out var logPath));
         Log.AddWriter(StatusErrorLine);
+        Log.AddWriter(new StallOverlay.LastLogMessage());
         Log.AddWriter(ConsoleLogWindow);
             
         Log.Info($"Starting {FormattedEditorVersion}");
+
+        // Named on every start, not just when overridden: the folder carries the version
+        // (TiXL4.4-alpha), so it moves with every release and neither a tester reading their own log nor
+        // anyone reading a pasted one can safely guess which of several it is.
+        Log.Info($"Settings folder: {FileLocations.SettingsDirectory}");
+
+        PendingCrashReports.LogPending();
+
+        if (!DependencyCheck.Run())
+            EditorUi.Instance.ExitApplication();
 
         if (TryGetDebugServerPortArg(args, out var debugServerPort))
             App.DebugProtocol.DebugServer.Start(debugServerPort);
 
         if (FileLocations.VersionIdOverride != null)
-            Log.Info($"Settings folder overridden via '{FileLocations.VersionIdOverrideEnvVar}': {FileLocations.SettingsDirectory}");
+            Log.Info($"Settings folder overridden via '{FileLocations.VersionIdOverrideEnvVar}'.");
 
         CrashReporting.LogPath = logPath;
         //if (IsStandAlone)
@@ -171,6 +249,7 @@ internal static class Program
 
         // ReSharper disable once UnusedVariable
         var projectSettings = new CoreSettings(saveOnQuit: true);
+        MidiDeviceAliases.Load(FileLocations.SettingsDirectory);
 
         if (UserSettings.Config.ProjectDirectories.Count == 0)
         {
@@ -183,24 +262,37 @@ internal static class Program
 
         Log.Debug("Initializing ProgramWindows...");
         ProgramWindows.InitializeMainWindow(FormattedEditorVersion, out var device);
+        GpuMemoryBudget.Initialize(device);
+        T3.Core.Output.Rendering.OutputCompositor.RegisterStats();
         AssetHandling.InitAssetTypes();
         
         Device = device;
 
-        if (ShaderCompiler.Instance is not DX11ShaderCompiler shaderCompiler)
-            throw new Exception("ShaderCompiler is not DX11ShaderCompiler");
-
-        shaderCompiler.Device = device;
+        // Follows the backend, not the OS: FXC emits DXBC that only D3D11 reads, so a Vulkan run needs
+        // slang even on Windows.
+        ShaderCompiler.Instance = ProgramWindows.UseVulkanBackend
+                                      ? new SlangShaderCompiler(device)
+                                      : new DX11ShaderCompiler { Device = device };
 
         Log.Debug("Initializing UiContentContentDrawer...");
         var contentDrawer = new WindowsUiContentDrawer();
         UiContentContentDrawer = contentDrawer;
         contentDrawer.Initialize(device, ProgramWindows.Main.Width, ProgramWindows.Main.Height, imguiContextLock, out var context);
 
-        Log.Debug("Initialize Camera Interaction...");
-        var spaceMouse = new SpaceMouse(ProgramWindows.Main.HwndHandle);
-        CameraInteraction.ManipulationDevices = [spaceMouse];
-        ProgramWindows.SetInteractionDevices(spaceMouse);
+        // The SpaceMouse is read through Win32 raw input on Windows and from its input device on Linux
+        if (OperatingSystem.IsWindows())
+        {
+            Log.Debug("Initialize Camera Interaction...");
+            var spaceMouse = new SpaceMouse(ProgramWindows.Main.HwndHandle);
+            CameraInteraction.ManipulationDevices = [spaceMouse];
+            ProgramWindows.SetInteractionDevices(spaceMouse);
+        }
+        else
+        {
+            CameraInteraction.ManipulationDevices = [new SpaceMouse()];
+        }
+
+        CameraInteraction.ManipulationDevices = [..CameraInteraction.ManipulationDevices, new GamepadCamera()];
 
         Log.Debug("Initialize Resource Manager...");
         ResourceManager.Init(device);
@@ -239,6 +331,9 @@ internal static class Program
         UiContentUpdate.SetupResourcesAndFontsWithScaling();
             
         // Setup file watching the operator source
+        // The compositor draws the calibration overlay through this; a player installs none and gets a bare composite.
+        CalibrationOverlay.Install();
+        EditorUiContent.Register();
         T3Ui.InitializeEnvironment();
         SkillTraining.Initialize();
             
@@ -254,9 +349,6 @@ internal static class Program
             splashScreen.Dispose();
         }
 
-        // Initialize optional Viewer Windows
-        ProgramWindows.InitializeSecondaryViewerWindow("TiXL Viewer", 640, 360);
-
         StartUp.FlagStartupSequenceComplete();
 
         startupStopWatch.Stop();
@@ -266,9 +358,16 @@ internal static class Program
 
         T3Style.Apply();
             
+        StallWatchdog.Start(device, ProgramWindows.Main, contentDrawer);
+
         // ReSharper disable once AccessToDisposedClosure
         ProgramWindows.Main.RunRenderLoop(UiContentContentDrawer.RenderCallback);
         IsShuttingDown = true;
+
+        // ImGui is still alive here, and the user settings that hold the canvas views are written on process exit.
+        ProjectView.SaveSessionForFocusedProject();
+        LastOpenProject.ReleaseReopenGuard();
+        StallWatchdog.Stop();
         App.DebugProtocol.DebugServer.Stop();
 
         try
@@ -292,7 +391,10 @@ internal static class Program
             Log.Warning("Exception freeing resources: " + e.Message);
         }
 
-        Log.Debug("Shutdown complete");
+        (Cameras.Provider as SdlCameraProvider)?.Shutdown();
+        T3.IoServices.SdlGamepads.Shutdown();
+        SDL3.SDL_Quit();
+        Log.Debug(ShutdownCompleteMessage);
     }
 
     /// <summary>Client-area size requested via <c>--window &lt;w&gt;x&lt;h&gt;</c>; null starts maximized as usual.</summary>
@@ -301,9 +403,12 @@ internal static class Program
     /// <summary>Set via <c>--no-splash</c> — skips showing the splash screen (e.g. for protocol-driven sessions).</summary>
     internal static bool SkipSplash { get; private set; }
 
+    /// <summary>Set via <c>--no-reopen</c> — starts in the project hub, so scripted sessions get a predictable start.</summary>
+    internal static bool SkipProjectReopen { get; private set; }
+
     /// <summary>
     /// Honors <c>--window=&lt;w&gt;x&lt;h&gt;</c> (or <c>--window &lt;w&gt;x&lt;h&gt;</c>) for a predictable
-    /// non-maximized window, and <c>--no-splash</c>.
+    /// non-maximized window, <c>--no-splash</c> and <c>--no-reopen</c>.
     /// </summary>
     private static void ApplyWindowArgs(string[] args)
     {
@@ -314,6 +419,12 @@ internal static class Program
             if (arg.Equals("--no-splash", StringComparison.OrdinalIgnoreCase))
             {
                 SkipSplash = true;
+                continue;
+            }
+
+            if (arg.Equals("--no-reopen", StringComparison.OrdinalIgnoreCase))
+            {
+                SkipProjectReopen = true;
                 continue;
             }
 

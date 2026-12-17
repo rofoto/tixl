@@ -3,6 +3,8 @@ using System.IO;
 using T3.Core.Settings;
 using T3.Core.Video;
 
+using T3.Core.Audio.Native;
+
 namespace T3.VideoServices;
 
 /// <summary>
@@ -38,6 +40,13 @@ public sealed class VideoPlaybackEngine : IVideoPlaybackEngine
     public VideoFrameResult RequestFrame(Guid streamId, string absolutePath, double requestedSeconds, bool loop,
                                          bool renderingToFile, VideoPlaybackOptimization optimization)
     {
+        // Every decode path goes through here, and a decoder built without its native libraries takes the
+        // process down rather than failing.
+        // Reported ready and completed on purpose: no frame will ever arrive, and an exporter or test that
+        // waits for one would wait forever.
+        if (!FfmpegLibrary.EnsureInitialized())
+            return new VideoFrameResult(false, null, -1, 0, true, true, FfmpegLibrary.StatusError);
+
         var now = Environment.TickCount64;
         var stream = GetOrCreateStream(streamId, now);
         stream.LastRequestMs = now;
@@ -46,12 +55,15 @@ public sealed class VideoPlaybackEngine : IVideoPlaybackEngine
         var controller = stream.Controller;
         var effectivePath = ResolveEffectivePath(absolutePath, renderingToFile);
         var produced = controller.Update(effectivePath, requestedSeconds, loop, renderingToFile, optimization);
-        return new VideoFrameResult(produced, controller.Texture, controller.Duration, controller.HasCompleted,
-                                    controller.IsReady, controller.ErrorMessage);
+        return new VideoFrameResult(produced, controller.Texture, controller.FrameIndex, controller.Duration,
+                                    controller.HasCompleted, controller.IsReady, controller.ErrorMessage);
     }
 
-    public int RequestAudio(Guid streamId, string absolutePath, double sourceSeconds, bool loop, bool renderingToFile)
+    public AudioHandle RequestAudio(Guid streamId, string absolutePath, double sourceSeconds, bool loop, bool renderingToFile)
     {
+        if (!FfmpegLibrary.EnsureInitialized())
+            return default;
+
         var stream = GetOrCreateStream(streamId, Environment.TickCount64);
 
         // Deliberately not ResolveEffectivePath: proxies are video-only, so audio always reads the source.

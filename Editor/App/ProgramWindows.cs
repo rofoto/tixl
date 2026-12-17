@@ -1,29 +1,35 @@
-using System.Windows.Forms;
-using SharpDX;
-using SharpDX.Direct3D;
-using SharpDX.Direct3D11;
-using SharpDX.DXGI;
+using System.Runtime.CompilerServices;
+using System.Text;
+using T3.Core.Diagnostics;
+using System.Runtime.InteropServices;
+using SDL;
+using T3.Graphics.Compat;
+using T3.Graphics;
+using System.Diagnostics;
+using System.Threading;
+using T3.Core.Stats;
 using T3.Core.IO;
 using T3.Core.Resource;
 using T3.Core.SystemUi;
 using T3.Editor.Gui;
 // for ReleaseMode
 using T3.Editor.Gui.UiHelpers;
+using T3.Editor.Gui.Windows.Analyze;
 using T3.Editor.UiModel;
-using Device = SharpDX.Direct3D11.Device;
+using T3.SdlPlatform;
+using static SDL.SDL3;
+using Device = T3.Graphics.Compat.Device;
 using PixelShader = T3.Core.DataTypes.PixelShader;
 using VertexShader = T3.Core.DataTypes.VertexShader;
-using Vector2 = System.Numerics.Vector2;
 
 namespace T3.Editor.App;
 
-internal static class ProgramWindows
+internal static unsafe class ProgramWindows
 {
     public static AppWindow Main { get; private set; }
-    public static AppWindow Viewer { get; private set; } // Required it distinguish 2nd render view in mouse handling   
     private static Device _device;
     private static DeviceContext _deviceContext;
-    private static Factory _factory;
+    private static IGraphicsBackend? _backend;
     public static string ActiveGpu { get; private set; } = "Unknown";
 
     internal static void SetMainWindowSize(int width, int height)
@@ -32,11 +38,41 @@ internal static class ProgramWindows
         Main.SetBorderStyleSizable();
     }
 
+    /// <summary>
+    /// Hands every Win32 message to the devices that read raw input from it, the SpaceMouse's WM_INPUT. SDL owns
+    /// the window procedure, so they get the messages from its hook, before SDL dispatches them.
+    /// </summary>
     internal static void SetInteractionDevices(params object[] objects)
     {
-        IWindowsFormsMessageHandler[] messageHandlers = objects.OfType<IWindowsFormsMessageHandler>().ToArray();
-        ImGuiDx11RenderForm.InputMethods = messageHandlers;
+        _messageHandlers = objects.OfType<IWin32MessageHandler>().ToArray();
+        if (OperatingSystem.IsWindows() && _messageHandlers.Length > 0)
+            SDL_SetWindowsMessageHook(&ForwardWindowsMessage, IntPtr.Zero);
     }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static SDLBool ForwardWindowsMessage(IntPtr userData, MSG* msg)
+    {
+        // Messages arrive before ImGui has a context, and the handlers read ImGui state.
+        if (ImGuiNET.ImGui.GetCurrentContext() == IntPtr.Zero)
+            return true;
+
+        // An exception must not unwind into SDL's native frame.
+        try
+        {
+            foreach (var handler in _messageHandlers)
+            {
+                handler.ProcessMessage((int)msg->message, (nint)msg->wParam, msg->lParam);
+            }
+        }
+        catch (Exception e)
+        {
+            Log.Error($"Processing a window message failed: {e.Message}");
+        }
+
+        return true;
+    }
+
+    private static IWin32MessageHandler[] _messageHandlers = [];
 
     public static void SetVertexShader(Resource<VertexShader> resource) => _deviceContext.VertexShader.Set(resource.Value);
     public static void SetPixelShader(Resource<PixelShader> resource) => _deviceContext.PixelShader.Set(resource.Value);
@@ -46,56 +82,15 @@ internal static class ProgramWindows
         if (Main.IsFullScreen == UserSettings.Config.FullScreen)
             return;
 
-        var screenCount = Screen.AllScreens.Length;
         if (UserSettings.Config.FullScreen)
         {
-            Main.SetFullScreen(UserSettings.Config.FullScreenIndexMain < screenCount ? UserSettings.Config.FullScreenIndexMain : 0);
+            // The display the window is already on: drag the editor where you want it, then go fullscreen —
+            // which beats keeping a screen index that silently means a different monitor after a replug.
+            Main.SetFullScreen(Main.GetDisplayIndex());
         }
         else
         {
             Main.SetSizeable();
-        }
-    }
-
-    /// <summary>
-    /// Updates the viewer window spanning bounds dynamically
-    /// Called whenever the spanning area selection changes in the Screen Manager
-    /// </summary>
-    internal static void UpdateViewerSpanning(ImRect spanningBounds)
-    {
-        if (Viewer == null)
-            return;
-
-        // Check if there's a valid spanning area defined
-        if (spanningBounds.Max.X > 0 && spanningBounds.Max.Y > 0)
-        {
-            // Update the viewer window to the spanning bounds
-            Viewer.UpdateSpanningBounds(
-                (int)spanningBounds.Min.X,
-                (int)spanningBounds.Min.Y,
-                (int)spanningBounds.Max.X,
-                (int)spanningBounds.Max.Y
-            );
-        }
-    
-    }
-
-    /// <summary>
-    /// Call this when the secondary render window is enabled/disabled
-    /// to ensure the viewer window is properly configured
-    /// </summary>
-    internal static void UpdateViewerWindowState()
-    {
-        if (Viewer == null)
-            return;
-
-        var spanning = UserSettings.Config.OutputArea;
-        var spanningBounds = new ImRect(new Vector2(spanning.X, spanning.Y), new Vector2(spanning.Z, spanning.W));
-
-        var isSpanningValid = spanningBounds.Max.X > 0 && spanningBounds.Max.Y > 0;
-        if (isSpanningValid)
-        {
-            UpdateViewerSpanning(spanningBounds);
         }
     }
 
@@ -110,131 +105,34 @@ internal static class ProgramWindows
     internal static void InitializeMainWindow(string version, out Device device)
     {
         Main = new AppWindow("TiXL " + version, disableClose: false);
-        // Enable explicit frame-latency pacing on Main's swap chain. Replaces the accidental
-        // pacing previously provided by Viewer's secondary `Present(1)` call. Must be set before
-        // SwapChainDescription is consumed by Device.CreateWithSwapChain.
+        // Main's swap chain paces the loop through its frame-latency waitable. Must be set before
+        // the swap chain is created.
         Main.UseFrameLatencyWaitable = true;
         device = null;
-        string[] highPerformanceKeywords = ["dedicated", "high performance", "rtx", "gtx"];
-        string[] integratedKeywords = ["integrated", "intel(r) uhd graphics", "microsoft basic render", "microsoft basic render"]; // twice to make MS worse
 
         try
         {
-            using var factory = new Factory1();
+            _backend = CreateBackend();
+            ActiveGpu = _backend.AdapterName;
+            EnvironmentReport.GraphicsDescription = _backend.BackendDescription;
+            Log.Info($"Rendering with {_backend.BackendDescription}");
+            LogEnvironment();
 
-            if (factory.GetAdapterCount() == 0)
-            {
-                BlockingWindow.Instance.ShowMessageBox("We are unable to find any graphics adapters",
-                                                       "Oh noooo",
-                                                       "OK");
-                Environment.Exit(0);
-            }
-
-            var adapterRatings = new List<DisplayAdapterRating>(8);
-
-            for (var i = 0; i < factory.GetAdapterCount(); i++)
-            {
-                using var adapter = factory.GetAdapter1(i);
-                const long gb = 1024 * 1024 * 1024;
-                
-                var newRating = new DisplayAdapterRating
-                                    {
-                                        Name = adapter.Description.Description,
-                                        Index = i,
-                                        MemoryInGb = (float)((double)adapter.Description.DedicatedVideoMemory/gb),
-                                    };
-                adapterRatings.Add(newRating);                
-                
-                var descriptionLower = adapter.Description.Description.ToLowerInvariant();
-                
-                // Positive keywords
-                foreach (var keyword in highPerformanceKeywords)
-                {
-                    if (!descriptionLower.Contains(keyword))
-                        continue;
-
-                    newRating.Rating *= 2f;
-                }
-
-                // Negative keywords
-                foreach (var keyword in integratedKeywords)
-                {
-                    if (!descriptionLower.Contains(keyword))
-                        continue;
-
-                    newRating.Rating *= 0.2f;
-                }
-
-                var memSizeFactor = newRating.MemoryInGb switch
-                                        {
-                                            < 1 => 0.1f,
-                                            < 2 => 0.5f,
-                                            < 4 => 1f,
-                                            < 8 => 2f,
-                                            > 8 => 3f,
-                                            _ => 4f
-                                        };
-                newRating.Rating *= memSizeFactor;
-            }
-
-            var selectedAdapterIndex = adapterRatings.OrderByDescending(r => r.Rating).First().Index;
-            Log.Debug("Detected display adapters...");
-            foreach (var r in adapterRatings)
-            {
-                Log.Debug($"  #{r.Index}: {r.Name} / {r.MemoryInGb:0.0}GB  -> rated {r.Rating:0.0}");
-            }
-            
-            var selectedAdapter = factory.GetAdapter1(selectedAdapterIndex);
-            ActiveGpu = selectedAdapter.Description.Description;
-
-            //Try to load 11.1 if possible, revert to 11.0 auto
-            FeatureLevel[] levels =
-            [
-                FeatureLevel.Level_11_1,
-                FeatureLevel.Level_11_0,
-            ];
-
-            
-            
-            // Create Device and SwapChain with the selected adapter
-            var deviceCreationFlags = DeviceCreationFlags.BgraSupport;
-
-            if (CoreSettings.Config.EnableDirectXDebug)
-                deviceCreationFlags |= DeviceCreationFlags.Debug;
-            
-            Log.Debug("Creating Device...");
-
-            SwapChain swapchain;
-            try
-            {
-                Device.CreateWithSwapChain(selectedAdapter,
-                                           deviceCreationFlags,
-                                           levels,
-                                           Main.SwapChainDescription,
-                                           out device,
-                                           out  swapchain);
-            }
-            catch (Exception e)
-            {
-                Log.Warning("Failed to create device with advanced features. Trying basic settings. " + e.Message);
-                Device.CreateWithSwapChain(selectedAdapter,
-                                           DeviceCreationFlags.None,
-                                           levels,
-                                           Main.SwapChainDescription,
-                                           out device,
-                                           out  swapchain);
-            }
-
+            device = new Device(_backend);
             _device = device;
             _deviceContext = device.ImmediateContext;
-            _factory = swapchain.GetParent<Factory>();
 
-            Main.SetDevice(device, _deviceContext, swapchain);
-            var windowState = Program.WindowSizeOverride == null ? FormWindowState.Maximized : FormWindowState.Normal;
-            Main.InitializeWindow(windowState, OnCloseMainWindow, true);
+            Main.SetDevice(device, _deviceContext);
+            Main.InitViewSwapChain();
+            GpuFrameTimer.Initialize(device, _deviceContext);
+            Main.InitializeWindow(maximized: Program.WindowSizeOverride == null, CanCloseMainWindow);
             if (Program.WindowSizeOverride is { } windowSize)
                 Main.SetSize(windowSize.Width, windowSize.Height);
-            _factory.MakeWindowAssociation(Main.HwndHandle, WindowAssociationFlags.IgnoreAll);
+
+            // D3D11 only, not Windows only: this reaches through the device's native pointer as a
+            // SharpDX D3D11 device, which a Vulkan device is not.
+            if (OperatingSystem.IsWindows() && !UseVulkanBackend)
+                IgnoreDxgiWindowShortcuts(device, Main.HwndHandle);
         }
         catch (Exception e)
         {
@@ -261,44 +159,185 @@ internal static class ProgramWindows
         }
     }
 
-    internal static void InitializeSecondaryViewerWindow(string name, int width, int height)
+    /// <summary>
+    /// Whether to create the Vulkan backend. It is the default everywhere and the only choice outside Windows;
+    /// on Windows TIXL_BACKEND=d3d11 falls back to Direct3D 11, e.g. to compare output or to work around a
+    /// Vulkan driver issue. Evaluated once - the backend cannot change while running.
+    /// </summary>
+    internal static bool UseVulkanBackend { get; } =
+        !OperatingSystem.IsWindows()
+        || !string.Equals(Environment.GetEnvironmentVariable("TIXL_BACKEND"), "d3d11", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Vulkan by default; Direct3D 11 on Windows when TIXL_BACKEND=d3d11. The D3D11 path stays in its own
+    /// method so its assemblies are only touched where they can load.
+    /// </summary>
+    private static IGraphicsBackend CreateBackend()
     {
-        Viewer = new(name, disableClose: true);
-        Viewer.SetDevice(_device, _deviceContext);
-        Viewer.SetSize(width, height);
-        Viewer.SetSizeable();
-        Viewer.InitViewSwapChain(_factory);
-        Viewer.InitializeWindow(FormWindowState.Normal, null, false);
-        Viewer.Show();
+        // A backend that can't create a view or state reports it here and carries on, so without this the
+        // operator just renders nothing.
+        GraphicsLog.Error = message => Log.Error($"[graphics] {message}");
+        GraphicsLog.Warning = message => Log.Warning($"[graphics] {message}");
+
+        if (!UseVulkanBackend)
+        {
+            Log.Info("TIXL_BACKEND=d3d11: using the Direct3D 11 backend instead of Vulkan.");
+            return CreateD3D11Backend();
+        }
+
+        // TIXL_VULKAN_VALIDATION=1 turns the validation layer on. It reports invalid use while the command is
+        // recorded, which is the only way to see what a driver later reports as nothing but a lost device.
+        var validation = Environment.GetEnvironmentVariable("TIXL_VULKAN_VALIDATION") == "1";
+        if (validation)
+        {
+            Log.Info("Vulkan validation layer enabled.");
+            GraphicsLog.Debug = message => Log.Debug($"[graphics] {message}");
+        }
+
+        return new T3.Graphics.Vulkan.VulkanBackend(new T3.Graphics.Vulkan.VulkanBackendOptions
+                                                        {
+                                                            EnableValidation = validation,
+                                                            InstanceExtensions = SdlSurface.GetVulkanInstanceExtensions(),
+                                                        });
     }
 
-    private static void OnCloseMainWindow(object sender, FormClosingEventArgs args)
+    /// <summary>Picks the adapter most likely to be the dedicated GPU, by name and memory.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static IGraphicsBackend CreateD3D11Backend()
+    {
+        string[] highPerformanceKeywords = ["dedicated", "high performance", "rtx", "gtx"];
+        string[] integratedKeywords = ["integrated", "intel(r) uhd graphics", "microsoft basic render", "microsoft basic render"]; // twice to make MS worse
+
+        using var factory = new SharpDX.DXGI.Factory1();
+
+        if (factory.GetAdapterCount() == 0)
+        {
+            BlockingWindow.Instance.ShowMessageBox("We are unable to find any graphics adapters",
+                                                   "Oh noooo",
+                                                   "OK");
+            Environment.Exit(0);
+        }
+
+        var adapterRatings = new List<DisplayAdapterRating>(8);
+
+        for (var i = 0; i < factory.GetAdapterCount(); i++)
+        {
+            using var adapter = factory.GetAdapter1(i);
+            const long gb = 1024 * 1024 * 1024;
+            
+            var newRating = new DisplayAdapterRating
+                                {
+                                    Name = adapter.Description1.Description,
+                                    Index = i,
+                                    MemoryInGb = (float)((double)adapter.Description1.DedicatedVideoMemory/gb),
+                                };
+            adapterRatings.Add(newRating);                
+            
+            string descriptionLower = adapter.Description1.Description.ToLowerInvariant();
+            
+            // Positive keywords
+            foreach (var keyword in highPerformanceKeywords)
+            {
+                if (!descriptionLower.Contains(keyword))
+                    continue;
+
+                newRating.Rating *= 2f;
+            }
+
+            // Negative keywords
+            foreach (var keyword in integratedKeywords)
+            {
+                if (!descriptionLower.Contains(keyword))
+                    continue;
+
+                newRating.Rating *= 0.2f;
+            }
+
+            var memSizeFactor = newRating.MemoryInGb switch
+                                    {
+                                        < 1 => 0.1f,
+                                        < 2 => 0.5f,
+                                        < 4 => 1f,
+                                        < 8 => 2f,
+                                        > 8 => 3f,
+                                        _ => 4f
+                                    };
+            newRating.Rating *= memSizeFactor;
+        }
+
+        var selectedAdapterIndex = adapterRatings.OrderByDescending(r => r.Rating).First().Index;
+        Log.Debug("Detected display adapters...");
+        foreach (var r in adapterRatings)
+        {
+            Log.Debug($"  #{r.Index}: {r.Name} / {r.MemoryInGb:0.0}GB  -> rated {r.Rating:0.0}");
+        }
+        
+        using var selectedAdapter = factory.GetAdapter1(selectedAdapterIndex);
+
+        var deviceCreationFlags = SharpDX.Direct3D11.DeviceCreationFlags.BgraSupport;
+        if (CoreSettings.Config.EnableDirectXDebug)
+            deviceCreationFlags |= SharpDX.Direct3D11.DeviceCreationFlags.Debug;
+
+        Log.Debug("Creating Device...");
+        var nativeDevice = new SharpDX.Direct3D11.Device(selectedAdapter, deviceCreationFlags, SharpDX.Direct3D.FeatureLevel.Level_11_1);
+        return new T3.Graphics.D3D11.D3D11Backend(nativeDevice, ownsDevice: true);
+    }
+
+    /// <summary>
+    /// Stops DXGI from acting on the editor window's keys itself — Alt+Enter would switch to exclusive
+    /// fullscreen behind the editor's back.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void IgnoreDxgiWindowShortcuts(Device device, IntPtr windowHandle)
+    {
+        using var nativeDevice = new SharpDX.Direct3D11.Device(device.NativePointer);
+        Marshal.AddRef(device.NativePointer);
+        using var dxgiDevice = nativeDevice.QueryInterface<SharpDX.DXGI.Device>();
+        using var adapter = dxgiDevice.Adapter;
+        using var factory = adapter.GetParent<SharpDX.DXGI.Factory>();
+        factory.MakeWindowAssociation(windowHandle, SharpDX.DXGI.WindowAssociationFlags.IgnoreAll);
+    }
+
+    /// <summary>
+    /// A window for showing a rendered texture: its own swap chain, no ImGui content and no key tracking, so it
+    /// can sit on a projector while the editor keeps the keyboard.
+    /// </summary>
+    internal static AppWindow CreateOutputWindow(string name, int width, int height)
+    {
+        var window = new AppWindow(name, disableClose: true);
+        window.SetDevice(_device, _deviceContext);
+        window.SetSize(width, height);
+        window.SetSizeable();
+        window.IsPacedByMainWindow = true;
+        window.InitViewSwapChain();
+        window.InitializeWindow(maximized: false, canClose: null);
+        return window;
+    }
+
+    private static bool CanCloseMainWindow()
     {
         if (EditableSymbolProject.AllProjects.Any(x => x.IsSaving))
         {
-            args.Cancel = true;
             Log.Debug($"Cancel closing because save-operation is in progress.");
+            return false;
         }
-        else
-        {
+
 #if DEBUG
-            args.Cancel = false;
+        return true;
 #else
-            args.Cancel = true;
-            T3Ui.ExitDialog.ShowNextFrame();
+        T3Ui.ExitDialog.ShowNextFrame();
+        return false;
 #endif
-        }
     }
 
     public static void Release()
     {
-        Main.Release();
-        Viewer.Release();
+        OutputWindowHandling.Release();
+        GpuFrameTimer.Release();
         _device.ImmediateContext.ClearState();
         _deviceContext.Flush();
-        _device.Dispose();
-        _deviceContext.Dispose();
-        _factory.Dispose();
+        Main.Release();
+        _backend?.Dispose();
     }
 
     public static void SetRasterizerState(RasterizerState viewWindowRasterizerState)
@@ -311,7 +350,7 @@ internal static class ProgramWindows
         _deviceContext.PixelShader.SetShaderResource(0, viewWindowBackgroundSrv);
     }
 
-    public static void DrawTextureToSecondaryRenderOutput()
+    public static void DrawFullScreenTexture()
     {
         _deviceContext.Draw(3, 0);
         _deviceContext.PixelShader.SetShaderResource(0, null);
@@ -323,24 +362,72 @@ internal static class ProgramWindows
         _deviceContext.OutputMerger.SetTargets(Main.RenderTargetView);
     }
 
-    public static void Present(bool useVSync, bool showSecondaryRenderWindow)
+    /// <summary>
+    /// Holds the loop until the previous frame has lasted the whole refreshes the frame-rate setting asks for. The
+    /// swap chain paces to single vblanks only, so lower rates come from waiting out the extra ones here, and
+    /// <see cref="FrameTiming.VblanksPerFrame"/> keeps animation speed unchanged. Call once per frame, right after
+    /// the frame-latency wait and before input is read.
+    /// </summary>
+    public static void HoldForTargetFrameRate()
     {
+        var vblanksPerFrame = T3Ui.IsPacedByDisplay ? GetVblanksPerFrame(UserSettings.Config.TargetFrameRate, FrameTiming.RefreshRate) : 1;
+        FrameTiming.VblanksPerFrame = vblanksPerFrame;
+
+        if (vblanksPerFrame > 1)
+        {
+            // Released a quarter period early: the present still lands on the intended vblank, and a frame whose
+            // work fills a whole period keeps its head start.
+            var minFrameTicks = (long)((vblanksPerFrame - VblankTimingTolerance) * FrameTiming.RefreshPeriodSec * Stopwatch.Frequency);
+            while (Stopwatch.GetTimestamp() - _lastPacedFrameStart < minFrameTicks)
+            {
+                Thread.Sleep(1);
+            }
+        }
+
+        _lastPacedFrameStart = Stopwatch.GetTimestamp();
+    }
+
+    /// <summary>
+    /// How many vblanks each frame stays on screen to approach the target frame rate on the pacing display.
+    /// Only whole vblanks are possible, so 50 fps on a 120 Hz display gives 60 fps.
+    /// </summary>
+    private static int GetVblanksPerFrame(int targetFps, double refreshRate)
+    {
+        if (targetFps <= 0)
+            return 1;
+
+        return Math.Clamp((int)Math.Round(refreshRate / targetFps), 1, MaxVblanksPerFrame);
+    }
+
+    private const double VblankTimingTolerance = 0.25;
+
+    /** 30 fps on a 360 Hz display. A lower cap would turn the slowest rates on fast displays into faster ones. */
+    private const int MaxVblanksPerFrame = 12;
+    private static long _lastPacedFrameStart;
+
+    public static void Present(bool useVSync)
+    {
+        var startTimestamp = Stopwatch.GetTimestamp();
+        GpuFrameTimer.EndFrame();
         try
         {
-            Main.SwapChain.Present(useVSync ? 1 : 0, PresentFlags.None);
+            Main.SwapChain.Present(useVSync ? 1 : 0);
+            PresentationDiagnostics.Update(Main.SwapChain);
 
-            // Always present the Viewer's swap chain, regardless of whether its window is shown.
-            // Empirically, having two flip-model Present calls per frame in the same process
-            // gives DWM's scheduler a noticeably better composition slot for Main — the Viewer's
-            // Present acts as a co-pacing primitive even when its window is hidden. The cost of
-            // the extra Present is small (the back buffer is unchanged when ShowSecondaryRenderWindow
-            // is false; DWM doesn't display the hidden window; FlipDiscard discards the buffer
-            // immediately on the next present cycle).
-            Viewer?.SwapChain?.Present(useVSync ? 1 : 0, PresentFlags.None);
+            // Each display an output is bound to has its own swap chain, presented with the same sync as Main so
+            // a projector never tears. Only claimed windows are presented: DWM throttles presents to a hidden
+            // flip-model swap chain, which measured 34ms per frame against 0.3ms for Main.
+            var outputWindows = OutputWindowHandling.Presenting;
+            for (var i = 0; i < outputWindows.Count; i++)
+            {
+                outputWindows[i].Window.SwapChain?.Present(useVSync ? 1 : 0);
+            }
         }
         catch (SharpDX.SharpDXException e)
         {
-            var reason = _device.DeviceRemovedReason;
+            using var nativeDevice = new SharpDX.Direct3D11.Device(_device.NativePointer);
+            System.Runtime.InteropServices.Marshal.AddRef(_device.NativePointer);
+            var reason = nativeDevice.DeviceRemovedReason;
             string description;
             if (reason.Code == SharpDX.DXGI.ResultCode.DeviceHung.Code)
             {
@@ -362,7 +449,7 @@ internal static class ProgramWindows
             {
                 description = "invalid API call";
             }
-            else if (reason.Code == Result.OutOfMemory.Code)
+            else if (reason.Code == SharpDX.Result.OutOfMemory.Code)
             {
                 description = "out of GPU memory";
             }
@@ -373,13 +460,34 @@ internal static class ProgramWindows
 
             throw new ApplicationException($"Graphics device lost ({reason}: {description}): {e.Message}");
         }
+        finally
+        {
+            // Without vsync this is where a GPU that can't keep up shows itself: the driver blocks the queue
+            // here rather than in the work that filled it.
+            PerformanceMetrics.RecordPresent((float)((Stopwatch.GetTimestamp() - startTimestamp) * 1000.0 / Stopwatch.Frequency));
+        }
     }
 
-    public static void RebuildUiCopyTextureIfRequired()
+    /// <summary>
+    /// Keeps a copy of the frame that is about to be presented. The flip-model swap chain discards
+    /// its back buffer, so this copy is what <see cref="StallWatchdog"/> shows during a stall and what the
+    /// output setup maps as the editor UI.
+    /// </summary>
+    public static void CaptureUiFrame()
     {
+        lock (StallWatchdog.PresentLock)
+        {
+            RebuildUiCopyTextureIfRequired();
+            _deviceContext.CopyResource(Main.BackBufferTexture, _uiCopyTexture);
+        }
+    }
+
+    private static void RebuildUiCopyTextureIfRequired()
+    {
+        var backBufferDescription = Main.BackBufferTexture.Description;
         var needsRebuild = _uiCopyTexture == null ||
-                           _uiCopyTexture.Description.Width != Main.SwapChain.Description.ModeDescription.Width ||
-                           _uiCopyTexture.Description.Height != Main.SwapChain.Description.ModeDescription.Height;
+                           UiCopyTextureDescription.Width != backBufferDescription.Width ||
+                           UiCopyTextureDescription.Height != backBufferDescription.Height;
 
         if (!needsRebuild)
             return;
@@ -387,11 +495,11 @@ internal static class ProgramWindows
         // Create a shader resource-compatible texture
         var textureDesc = new Texture2DDescription
         {
-            Width = Main.SwapChain.Description.ModeDescription.Width,
-            Height = Main.SwapChain.Description.ModeDescription.Height,
+            Width = backBufferDescription.Width,
+            Height = backBufferDescription.Height,
             MipLevels = 1,
             ArraySize = 1,
-            Format = Main.SwapChain.Description.ModeDescription.Format,
+            Format = Main.SwapChain.Format,
             SampleDescription = new SampleDescription(1, 0),
             Usage = ResourceUsage.Default,
             BindFlags = BindFlags.ShaderResource,
@@ -399,10 +507,12 @@ internal static class ProgramWindows
             OptionFlags = ResourceOptionFlags.None
         };
 
-        if (_uiCopyTexture is { IsDisposed: false })
-            _uiCopyTexture.Dispose();
+        // The wrapper owns the native texture, so disposing it frees both.
+        UiFrame?.Dispose();
 
         _uiCopyTexture = new Texture2D(_device, textureDesc);
+        UiFrame = new T3.Core.DataTypes.Texture2D(_uiCopyTexture);
+        UiCopyTextureDescription = textureDesc;
 
         if (UiCopyTextureSrv is { IsDisposed: false })
             UiCopyTextureSrv.Dispose();
@@ -411,23 +521,69 @@ internal static class ProgramWindows
     }
 
     /// <summary>
-    /// For things like presentations, demos or certain live performance situations it
-    /// can be desired to share also T3's UI content on a second display.
-    ///  
-    /// On Windows duplicating a display is extremely expensive. This work around
-    /// copies the last frame into a texture which is then presented on the second display.
+    /// Captures the main window's next rendered UI frame for the debug bridge. Served once by
+    /// <see cref="ServePendingUiCapture"/>, after the UI has rendered and before Present. The receiver owns the
+    /// texture it gets and disposes it when done. Returns false while an earlier capture is still pending.
     /// </summary>
-    public static void CopyUiContentToShareTexture()
+    public static bool TryRequestUiCapture(Action<T3.Core.DataTypes.Texture2D> onCaptured)
     {
-        if (_uiCopyTexture == null || _uiCopyTexture.IsDisposed)
-        {
-            Log.Warning("Can't use undefined uiCopyTexture");
-            return;
-        }
+        if (_pendingUiCapture != null)
+            return false;
 
-        _deviceContext.CopyResource(Main.BackBufferTexture, _uiCopyTexture);
+        _pendingUiCapture = onCaptured;
+        return true;
+    }
+
+    internal static void ServePendingUiCapture()
+    {
+        var callback = _pendingUiCapture;
+        if (callback == null)
+            return;
+
+        _pendingUiCapture = null;
+
+        // A fresh copy per capture: the wrapper handed out disposes its native texture, so it must not be
+        // the stall watchdog's kept frame.
+        var swapChain = Main.SwapChain;
+        var copy = new Texture2D(_device, new Texture2DDescription
+                                              {
+                                                  Width = swapChain.Width,
+                                                  Height = swapChain.Height,
+                                                  MipLevels = 1,
+                                                  ArraySize = 1,
+                                                  Format = swapChain.Format,
+                                                  SampleDescription = new SampleDescription(1, 0),
+                                                  Usage = ResourceUsage.Default,
+                                                  BindFlags = BindFlags.ShaderResource,
+                                                  CpuAccessFlags = CpuAccessFlags.None,
+                                                  OptionFlags = ResourceOptionFlags.None,
+                                              });
+        _deviceContext.CopyResource(Main.BackBufferTexture, copy);
+        callback(new T3.Core.DataTypes.Texture2D(copy));
     }
 
     private static Texture2D _uiCopyTexture;
+    private static Action<T3.Core.DataTypes.Texture2D> _pendingUiCapture;
     public static ShaderResourceView UiCopyTextureSrv { get; private set; }
+
+    /// <summary>The last presented UI frame, kept by <see cref="CaptureUiFrame"/>; null until the first one.</summary>
+    public static T3.Core.DataTypes.Texture2D UiFrame { get; private set; }
+
+    internal static Texture2DDescription UiCopyTextureDescription { get; private set; }
+
+    /// <summary>
+    /// Records what this machine is, once, so a pasted log answers the questions a Linux bug report always
+    /// raises - which distribution, which session, which driver - without asking the reporter.
+    /// </summary>
+    private static void LogEnvironment()
+    {
+        var builder = new StringBuilder("Environment:");
+        foreach (var (key, value) in EnvironmentReport.Collect())
+        {
+            builder.Append("\n  ").Append(key).Append(": ").Append(value);
+        }
+
+        Log.Debug(builder.ToString());
+    }
+
 }

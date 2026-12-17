@@ -57,16 +57,19 @@ internal sealed class CustomPointShader : Instance<CustomPointShader>,ITransform
         public readonly InputSlot<int> Count = new InputSlot<int>();
 
         [Input(Guid = "d669b4e9-8a3e-493c-93d1-da0267b41b1b")]
-        public readonly MultiInputSlot<SharpDX.Direct3D11.ShaderResourceView> ShaderResources = new MultiInputSlot<SharpDX.Direct3D11.ShaderResourceView>();
+        public readonly MultiInputSlot<T3.Graphics.Compat.ShaderResourceView> ShaderResources = new MultiInputSlot<T3.Graphics.Compat.ShaderResourceView>();
 
         [Input(Guid = "aa12212a-f1e4-4efb-b3b5-b6861f09f66b")]
-        public readonly MultiInputSlot<SharpDX.Direct3D11.Buffer> ConstantBuffers = new MultiInputSlot<SharpDX.Direct3D11.Buffer>();
+        public readonly MultiInputSlot<T3.Graphics.Compat.Buffer> ConstantBuffers = new MultiInputSlot<T3.Graphics.Compat.Buffer>();
 
         [Input(Guid = "6e872357-4c12-4c4f-acce-dd7ef3297446")]
         public readonly InputSlot<float> TimeScale = new InputSlot<float>();
 
         [Input(Guid = "18d79780-050c-4914-b1e3-ac2a164e45ea")]
         public readonly InputSlot<T3.Core.DataTypes.ShaderGraphNode> Field = new InputSlot<T3.Core.DataTypes.ShaderGraphNode>();
+
+        [Input(Guid = "c75e3d1b-f46a-4daf-a6fd-0ddcda60b9f9")]
+        public readonly MultiInputSlot<bool> UseSimBuffer = new MultiInputSlot<bool>();
 
         [Output(Guid = "3b249524-d36c-4502-8de5-d519799041b8")]
         public readonly Slot<string> ShaderCode_ = new Slot<string>();

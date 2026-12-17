@@ -329,15 +329,11 @@ internal sealed class RenderWindow : Window
         return string.IsNullOrEmpty(folder) ? string.Empty : RenderPaths.ResolveProjectRelativePath(folder);
     }
 
-    // The timeline loop range is empty (zero length), so rendering it would produce nothing.
-    private static bool IsLoopRangeEmpty()
-    {
-        var loop = Playback.Current.LoopRange;
-        return loop.End <= loop.Start;
-    }
-
     private static bool IsRangeOptionDisabled(RenderSettings.TimeRanges range)
-        => range == RenderSettings.TimeRanges.Loop && IsLoopRangeEmpty();
+        => range == RenderSettings.TimeRanges.Loop && !RenderTiming.IsTimelineLoopUsable();
+
+    private static string? GetRangeOptionTooltip(RenderSettings.TimeRanges range)
+        => IsRangeOptionDisabled(range) ? "Enable loop mode in the timeline to render its loop range." : null;
 
     private bool DrawSourceSection()
     {
@@ -347,15 +343,12 @@ internal sealed class RenderWindow : Window
         FormInputs.SetIndentToParameters();
 
         // Range as a left-aligned section header (no label), divided from the timing parameters below.
-        // Loop is disabled while the timeline loop has no length — fall back to Custom if it was selected.
-        if (s.TimeRange == RenderSettings.TimeRanges.Loop && IsLoopRangeEmpty())
-            s.TimeRange = RenderSettings.TimeRanges.Custom;
-
-        modified |= FormInputs.SegmentedButton(ref s.TimeRange, 0, IsRangeOptionDisabled);
+        RenderTiming.ApplyTimeRange(s);
+        modified |= CustomComponents.SegmentedButton(ref s.TimeRange, IsRangeOptionDisabled, GetRangeOptionTooltip);
         FormInputs.AppendTooltip("""
                                  **What time span to render:**
+                                 - **Loop** — the timeline's loop range (enable loop mode first)
                                  - **Custom** — a start/end you set
-                                 - **Loop** — the timeline's loop range (set a loop first)
                                  - **Soundtrack** — the main soundtrack's length
                                  - **Continuous** — keep recording until you press stop
                                  """);
@@ -375,7 +368,7 @@ internal sealed class RenderWindow : Window
         {
             // Scale row (now under Range)
             var oldRef = s.TimeReference;
-            if (FormInputs.AddSegmentedButtonWithLabel(ref s.TimeReference, "Scale", 0,
+            if (FormInputs.AddSegmentedButtonWithLabel(ref s.TimeReference, "Scale",
                                                        "The unit for Start and End: musical bars, seconds, or frame numbers."))
             {
                 modified = true;
@@ -463,7 +456,7 @@ internal sealed class RenderWindow : Window
     {
         FormInputs.AddVerticalSpace(5);
 
-        var modified = FormInputs.AddSegmentedButtonWithLabel(ref s.ContinuousClock, "Clock", 0,
+        var modified = FormInputs.AddSegmentedButtonWithLabel(ref s.ContinuousClock, "Clock",
                                                              """
                                                              - **Realtime** — grabs the live output as you perform (video only, native resolution).
                                                              - **Deterministic** — steps time forward at the target FPS; frame-perfect and records audio.
@@ -603,7 +596,7 @@ internal sealed class RenderWindow : Window
     private bool DrawFormatSection()
     {
         var s = RenderSettings.Current;
-        var modified = FormInputs.AddSegmentedButtonWithLabel(ref s.RenderMode, "Render Mode", 0,
+        var modified = FormInputs.AddSegmentedButtonWithLabel(ref s.RenderMode, "Render Mode",
                                                              "Render one video file, or a numbered sequence of image files (PNG/JPG).");
         FormInputs.AddVerticalSpace();
 

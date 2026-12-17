@@ -180,14 +180,12 @@ internal static class NodeActions
         return section;
     }
 
-    public static void PinSelectedToOutputWindow(ProjectView components, NodeSelection nodeSelection, Instance compositionOp, bool unpinIfAlreadySelected =false)
+    /// <param name="outputWindow">The window to pin to; the primary output window if null.</param>
+    public static void PinSelectedToOutputWindow(ProjectView components, NodeSelection nodeSelection, Instance compositionOp, bool unpinIfAlreadySelected = false,
+                                                 OutputWindow? outputWindow = null)
     {
-        var outputWindow = OutputWindow.OutputWindowInstances.FirstOrDefault(ow => ow.Config.Visible) as OutputWindow;
-        if (outputWindow == null)
-        {
-            //Log.Warning("Can't pin selection without visible output window");
+        if (outputWindow == null && !OutputWindow.TryGetPrimaryOutputWindow(out outputWindow))
             return;
-        }
 
         var selection = nodeSelection.GetSelectedChildUis().ToList();
         if (selection.Count > 1)
@@ -195,6 +193,11 @@ internal static class NodeActions
             Log.Info("Please select only one operator to pin to output window");
             return;
         }
+
+        // The setup view hides the operator output, so pinning from it leaves it — and must not toggle the pin
+        // off, or the key would only ever unpin what the window can't show yet.
+        if (outputWindow.TryLeaveSetupMode())
+            unpinIfAlreadySelected = false;
 
         if (selection.Count == 0)
         {
@@ -230,10 +233,18 @@ internal static class NodeActions
 
     // todo - better encapsulate this in SymbolJson
 
-    public static void PasteClipboard(NodeSelection nodeSelection, ScalableCanvas canvas, Instance compositionOp)
+    /// <param name="screenPosition">Where to paste; the mouse by default. Callers outside the graph, like the app menu, pass a point in it.</param>
+    public static void PasteClipboard(NodeSelection nodeSelection, ScalableCanvas canvas, Instance compositionOp, Vector2? screenPosition = null)
     {
         try
         {
+            // Copied operators are text only, so an image on the clipboard can't be a pending operator paste.
+            if (EditorUi.Instance.TryGetClipboardImage(out var imageData, out var imageMimeType))
+            {
+                PasteImage(imageData, imageMimeType, nodeSelection, canvas, compositionOp, screenPosition);
+                return;
+            }
+
             var text = EditorUi.Instance.GetClipboardText();
             if (string.IsNullOrEmpty(text))
             {
@@ -263,7 +274,7 @@ internal static class NodeActions
             }
 
             var compositionSymbolUi = compositionOp.GetSymbolUi();
-            var targetPosition = canvas.InverseTransformPositionFloat(ImGui.GetMousePos());
+            var targetPosition = canvas.InverseTransformPositionFloat(screenPosition ?? ImGui.GetMousePos());
             var cmd = new CopySymbolChildrenCommand(containerSymbolUi,
                                                     null,
                                                     containerSymbolUi.Sections.Values.ToList(),
@@ -302,6 +313,21 @@ internal static class NodeActions
         }
     }
     
+    /** Saves a clipboard image, e.g. a screenshot, into the project's assets and adds an operator loading it. */
+    private static void PasteImage(byte[] data, string mimeType, NodeSelection nodeSelection, ScalableCanvas canvas, Instance compositionOp,
+                                   Vector2? screenPosition)
+    {
+        if (!FileImport.TryImportImageData(data, mimeType, compositionOp.Symbol.SymbolPackage, out var asset))
+            return;
+
+        var targetPosition = canvas.InverseTransformPositionFloat(screenPosition ?? ImGui.GetMousePos());
+        if (!GraphOperations.TryAddAssetOperator(compositionOp, asset, targetPosition, out var childUi, out var newInstance))
+            return;
+
+        nodeSelection.SetSelection(childUi, newInstance);
+        ActionToast.Show("{Pasted image}   saved as " + asset.Address);
+    }
+
     /// <summary>
     /// Pasting values and other properties onto selected nodes works under the following situation:
     /// - For a single op Symbol (e.g. Remap)
@@ -313,7 +339,8 @@ internal static class NodeActions
     ///   copying values between different versions of ops 
     /// 
     /// </summary>
-    public static void PasteValues(NodeSelection nodeSelection, ScalableCanvas canvas, Instance compositionOp)
+    /// <returns>The number of parameters that were changed</returns>
+    public static int PasteValues(NodeSelection nodeSelection, ScalableCanvas canvas, Instance compositionOp)
     {
         try
         {
@@ -321,21 +348,21 @@ internal static class NodeActions
             if (selectedChildUis.Count ==0)
             {
                 Log.Debug("Please select ops to paste values into.");
-                return;
+                return 0;
             }
             
             var text = EditorUi.Instance.GetClipboardText();
             using var reader = new StringReader(text);
             var jsonReader = new JsonTextReader(reader);
             if (JToken.ReadFrom(jsonReader, SymbolJson.LoadSettings) is not JArray jArray)
-                return;
+                return 0;
 
             var symbolJson = jArray[0];
 
             if (!TryGetPastedSymbol(symbolJson, compositionOp.Symbol.SymbolPackage, out var containerSymbol))
             {
                 Log.Error("Failed to paste values. Incorrect format.");
-                return;
+                return 0;
             }
 
             //var cmd = new MacroCommand("Paste values");
@@ -408,7 +435,8 @@ internal static class NodeActions
             {
                 UndoRedoStack.AddAndExecute(new MacroCommand("Paste values", cmds));
             }
-            
+
+            return cmds.Count;
         }
         catch (Exception e)
         {
@@ -416,7 +444,7 @@ internal static class NodeActions
             Log.Debug("Paste exception: " + e);
         }
 
-        return;
+        return 0;
 
         void ApplyChangesToInput(Symbol.Child source, Symbol.Child.Input sourceInput,
                                  Symbol.Child target,

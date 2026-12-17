@@ -1,4 +1,5 @@
 #nullable enable
+using System.Text;
 using ImGuiNET;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Operator;
@@ -109,17 +110,55 @@ internal sealed class HelpWindow : Window
     }
 
     #region header
+    private bool _headerIconsExpanded;
+    private float _titleRightEdge;
     private void DrawHeaderIcons()
     {
         var buttonSize = new Vector2(ImGui.GetFrameHeight());
         var spacing = ImGui.GetStyle().ItemSpacing.X;
-        var buttonCount = _shownSymbolUi != null ? 4 : 3;
+        var buttonCount = _shownSymbolUi != null ? 5 : 4;
         var iconAreaWidth = buttonCount * buttonSize.X + (buttonCount - 1) * spacing;
+        
+        // sameLine: false — see comment above (cursor already at window top; clear the doc child's scrollbar).
+        CustomComponents.RightAlign(iconAreaWidth + _docScrollbarWidth, sameLine: false);
 
-        // sameLine: false — the cursor was already placed at the window top; the default SameLine would
-        // snap it back onto the previously drawn item's line (the resource footer at the bottom).
-        CustomComponents.RightAlign(iconAreaWidth, sameLine: false);
+        var fullMin = ImGui.GetCursorScreenPos();
+        var fullMax = fullMin + new Vector2(iconAreaWidth, buttonSize.Y);
+
+        // Collapse as soon as the full row would cover the title (with a little breathing room).
+        var gap = spacing * 2;
+        var isNarrow = _titleRightEdge > 0 && _titleRightEdge + gap > fullMin.X;
+
+        if (isNarrow)
+        {
+            // Full row rect (right edge is shared with the collapsed square).
+
+            var squareMin = new Vector2(fullMax.X - buttonSize.X, fullMin.Y);
+
+            // While collapsed only the square triggers; once expanded the whole row keeps it open,
+            // so the mouse can travel from the square to any icon without the row closing.
+            _headerIconsExpanded = _headerIconsExpanded
+                                       ? ImGui.IsMouseHoveringRect(fullMin, fullMax)
+                                       : ImGui.IsMouseHoveringRect(squareMin, fullMax);
+
+            if (!_headerIconsExpanded)
+            {
+                ImGui.SetCursorScreenPos(squareMin);
+                ImGui.BeginChild("collapsed",buttonSize, ImGuiChildFlags.None, ImGuiWindowFlags.NoScrollbar);
+                CustomComponents.DrawOpaqueChildBackground(UiColors.BackgroundPopup.Rgba);
+                CustomComponents.IconButton(Icon.Settings2, buttonSize);
+                ImGui.EndChild();
+                return;
+            }
+        }
+        else
+        {
+            _headerIconsExpanded = false;
+        }
+
+        // The expanded row floats over the title, so it needs its own opaque background.
         ImGui.BeginChild("toolIcons", new Vector2(iconAreaWidth, buttonSize.Y), ImGuiChildFlags.None, ImGuiWindowFlags.NoScrollbar);
+        CustomComponents.DrawOpaqueChildBackground(UiColors.BackgroundPopup.Rgba);
 
         if (_shownSymbolUi != null)
         {
@@ -129,6 +168,12 @@ internal sealed class HelpWindow : Window
             CustomComponents.TooltipForLastItem("Edit description and links");
             ImGui.SameLine();
         }
+
+        if (CustomComponents.IconButton(Icon.CopyToClipboard, buttonSize))
+            CopyHelpToClipboard();
+
+        CustomComponents.TooltipForLastItem("Copy help content to clipboard");
+        ImGui.SameLine();
 
         // Index 0 is the newest entry, so "back" moves towards higher indices (see PushTopic).
         var canGoBack = _historyIndex >= 0 && _historyIndex < _history.Count - 1;
@@ -164,8 +209,54 @@ internal sealed class HelpWindow : Window
                                             "Hovering an operator or a documentation link shows its doc here instantly.");
         
         ImGui.EndChild();
-        
-        //ImGui.SetCursorPos(keepCursorPos);
+    }
+
+    /// <summary>
+    /// Copies the shown topic as markdown text — an operator's name, description and parameter descriptions,
+    /// or a <c>ui:</c> topic's title and doc — so it can be pasted into a translation service.
+    /// </summary>
+    private void CopyHelpToClipboard()
+    {
+        var topic = _lastShownTopic; // The topic DrawHelpBody resolved for this frame.
+        var sb = new StringBuilder();
+
+        if (topic.UiTopicKey != null)
+        {
+            if (!UiTopicDocs.TryGet(topic.UiTopicKey, out var title, out var doc))
+                return;
+
+            sb.Append(title);
+            if (!string.IsNullOrWhiteSpace(doc))
+                sb.Append("\n\n").Append(doc);
+        }
+        else if (topic.SymbolId != Guid.Empty && SymbolUiRegistry.TryGetSymbolUi(topic.SymbolId, out var symbolUi))
+        {
+            sb.Append(symbolUi.Symbol.Name).Append("\nin ").Append(symbolUi.Symbol.Namespace);
+
+            if (!string.IsNullOrWhiteSpace(symbolUi.Description))
+                sb.Append("\n\n").Append(symbolUi.Description);
+
+            var wroteParameterHeader = false;
+            foreach (var inputUi in symbolUi.InputUis.Values)
+            {
+                if (string.IsNullOrEmpty(inputUi.Description))
+                    continue;
+
+                if (!wroteParameterHeader)
+                {
+                    sb.Append("\n\nParameter Details");
+                    wroteParameterHeader = true;
+                }
+
+                sb.Append("\n- ").Append(inputUi.InputDefinition.Name).Append(": ").Append(inputUi.Description);
+            }
+        }
+
+        if (sb.Length == 0)
+            return;
+
+        ImGui.SetClipboardText(sb.ToString());
+        ActionToast.Show("{Help copied to clipboard}   paste it into a translator to read it in your language");
     }
     
     #endregion
@@ -231,6 +322,7 @@ internal sealed class HelpWindow : Window
     #region help mode
     private void DrawHelpBody()
     {
+        _titleRightEdge = 0;
         var topic = GetTopicToShow();
         var topicChanged = topic != _lastShownTopic;
         if (topicChanged)
@@ -277,7 +369,8 @@ internal sealed class HelpWindow : Window
 
         if (symbolUi != null)
         {
-            OperatorHelp.DrawHelp(symbolUi);
+            DrawHeaderWithThumbnail(symbolUi);
+            OperatorHelp.DrawHelp(symbolUi, omitHeader: true);
         }
         else if (topicTitle != null)
         {
@@ -295,20 +388,61 @@ internal sealed class HelpWindow : Window
         }
 
         CustomComponents.HandleDragScrolling(this);
+
+        // Measured inside the child because the scrollbar is per-window. Read after the content is
+        // submitted, so it matches the visibility ImGui used to lay this frame out. DrawHeaderIcons
+        // (drawn later, floating above this child) insets the icon row by it.
+        _docScrollbarWidth = ImGui.GetScrollMaxY() > 0 ? ImGui.GetStyle().ScrollbarSize : 0f;
+
         ImGui.EndChild();
 
         if (footerHeight > 0)
             DrawResourceFooter(mentionKey, resourceLinks);
     }
 
+    /// <summary>
+    /// Title block with the symbol's thumbnail right-aligned beside it, so the image doesn't push the
+    /// description down. Omitted while the thumbnail is missing, still loading, or the panel is too narrow.
+    /// </summary>
+    private void DrawHeaderWithThumbnail(SymbolUi symbolUi)
+    {
+        var symbol = symbolUi.Symbol;
+        var thumbnail = ThumbnailManager.GetThumbnail(symbol.Id, symbol.SymbolPackage, ThumbnailManager.Categories.PackageMeta);
 
+        ImGui.BeginGroup();
+        OperatorHelp.DrawHeader(symbolUi);
+        ImGui.EndGroup();
+        _titleRightEdge = ImGui.GetItemRectMax().X;
+
+        if (!thumbnail.IsReady)
+            return;
+
+        var height = 60 * T3Ui.UiScaleFactor;
+        var width = height * 4 / 3;
+        var padding = 10 * T3Ui.UiScaleFactor;
+
+        ImGui.SameLine();
+        var spaceRight = ImGui.GetContentRegionAvail().X;
+        if (spaceRight < width + padding)
+        {
+            ImGui.NewLine();
+            return;
+        }
+
+        ImGui.SetCursorPosX(MathF.Floor(ImGui.GetCursorPosX() + spaceRight - width - padding));
+        ImGui.SetCursorPosY(30 * T3Ui.UiScaleFactor);
+        thumbnail.AsImguiImage(height);
+    }
 
     private void DrawUiTopicDoc(string title, string? doc)
     {
         ImGui.Indent(10); // Match the inset OperatorHelp.DrawHelp uses for the doc body.
         FormInputs.AddVerticalSpace(10);
+        ImGui.BeginGroup();
         CustomComponents.StylizedText(title, Fonts.FontLarge, UiColors.Text);
         CustomComponents.StylizedText("UI topic", Fonts.FontSmall, UiColors.TextMuted);
+        ImGui.EndGroup();
+        _titleRightEdge = ImGui.GetItemRectMax().X;
         FormInputs.AddVerticalSpace(10);
 
         if (!string.IsNullOrWhiteSpace(doc))
@@ -350,6 +484,9 @@ internal sealed class HelpWindow : Window
     private Guid _lastGraphSelectionId;
     private HelpTopic _lastShownTopic;
     private SymbolUi? _shownSymbolUi;
+
+    /// <summary>Width of the doc child's vertical scrollbar this frame, or 0 when it is hidden.</summary>
+    private float _docScrollbarWidth;
 
     private readonly List<HelpTopic> _history = new();
     private int _historyIndex = -1;

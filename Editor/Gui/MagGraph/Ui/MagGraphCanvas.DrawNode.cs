@@ -1,20 +1,24 @@
 using ImGuiNET;
 using System.Diagnostics;
-using SharpDX.Direct3D11;
+using System.Text;
+using T3.Graphics.Compat;
 using T3.Core.DataTypes.Vector;
 using T3.Core.Model;
 using T3.Core.Operator;
 using T3.Core.Operator.Interfaces;
 using T3.Core.Operator.Slots;
 using T3.Core.Resource;
+using T3.Core.Stats;
 using T3.Core.Utils;
 using T3.Editor.Gui.Help;
 using T3.Editor.Gui.MagGraph.Interaction;
 using T3.Editor.Gui.MagGraph.Model;
 using T3.Editor.Gui.MagGraph.States;
 using T3.Editor.Gui.OpUis;
+using T3.Editor.Gui.OutputUi;
 using T3.Editor.Gui.Styling;
 using T3.Editor.Gui.UiHelpers;
+using T3.Editor.Gui.Windows.Layouts;
 using T3.Editor.Gui.UiHelpers.Thumbnails;
 using T3.Editor.Skills.Training;
 using T3.Editor.UiModel.Helpers;
@@ -51,7 +55,7 @@ internal sealed partial class MagGraphView
             idleFactor = MathUtils.RemapAndClamp(framesSinceLastUpdate, 0f, 60f, 0f, 1f);
         }
 
-        var smallFontScaleFactor = CanvasScale.Clamp(0.5f, 2);
+        var canvasTextScaleFactor = CanvasScale.Clamp(0.5f, 3);
         
         var typeUiProperties = TypeUiRegistry.GetPropertiesForType(item.PrimaryType);
 
@@ -166,7 +170,7 @@ internal sealed partial class MagGraphView
             // Custom Ui
             if (item.Variant == MagGraphItem.Variants.Operator)
             {
-                var additionalRightPadding = item.Instance.Outputs.Count> 1 ? 6 * CanvasScale:0; 
+                var additionalRightPadding = item.Instance.Outputs.Count> 1 ? 6 * CanvasScale:0;
                 customUiResult = item.Instance.DrawCustomUi(drawList, 
                                                             new ImRect(pMinVisible + Vector2.One, 
                                                                        pMaxVisible - Vector2.One - new Vector2(additionalRightPadding,0)), this, ref item.OpUiBinding);
@@ -206,7 +210,7 @@ internal sealed partial class MagGraphView
         // }
         
         {
-            ParameterPopUp.HandleOpenParameterPopUp(item.ChildUi, item.Instance, customUiResult, new ImRect(pMinVisible, pMaxVisible));
+            ParameterPopUp.HandleOpenParameterPopUp(item.ChildUi, item.Instance, customUiResult, new ImRect(pMinVisible, pMaxVisible), openOnLeftClick: false);
         }
 
         ImGui.PopID();
@@ -264,27 +268,52 @@ internal sealed partial class MagGraphView
                     drawList.AddConvexPolyFilled(ref _inputIndicatorPoints[0], 5, ColorVariations.Highlight.Apply(typeColor).Fade(fade));
                     name = "   " + name;
                 }
+                // Log.Debug($"{CanvasScale}");
+                // Large font when zoomed in, normal otherwise
+                var font = CanvasScale > 1.8f ? Fonts.FontLarge : Fonts.FontNormal;
+                var labelText = name.AddSpacesForImGuiOutput();
 
-                ImGui.PushFont(Fonts.FontNormal);
-                var requiredLabelSize = ImGui.CalcTextSize(name.AddSpacesForImGuiOutput()).X;
-                ImGui.PopFont();
+                var labelReferenceSize = GetGraphFontSize(font);
+                var requiredLabelSize = item.MeasuredLabel.GetWidth(font, labelReferenceSize * font.Scale, name, labelText);
 
-                var paddingForPreview = (hasPreview ? MagGraphItem.LineHeight + 15 : 0) ;
+                var paddingForPreview = hasPreview ? MagGraphItem.LineHeight + 15 : 0;
                 var availableLabelWidth = (MagGraphItem.Width - paddingForPreview) * 0.9f;
-                var downScaleFactor =  MathF.Min(1/T3Ui.UiScaleFactor,  availableLabelWidth / requiredLabelSize );
+                var downScaleFactor = MathF.Min(1, availableLabelWidth / requiredLabelSize);
+                var fontSize = labelReferenceSize * (downScaleFactor * CanvasScale).Clamp(0.1f, 1);
 
-                var fontSize = Fonts.FontNormal.FontSize * (downScaleFactor * CanvasScale).Clamp(0.1f , 1);
-                
-                var visibleLineHeight = Math.Min((pMaxVisible.Y - pMinVisible.Y), MagGraphItem.LineHeight * CanvasScale);
-                var yCenter = pMin.Y + visibleLineHeight / 2 - fontSize / 2;
-                var labelPos = new Vector2(pMin.X + 8 * CanvasScale, yCenter);
+                var visibleLineHeight = Math.Min(pMaxVisible.Y - pMinVisible.Y, MagGraphItem.LineHeight * CanvasScale);
+                var labelY = pMin.Y + visibleLineHeight / 2 - fontSize / 2;
 
-                labelPos = new Vector2(MathF.Round(labelPos.X), MathF.Round(labelPos.Y));
-                drawList.AddText(Fonts.FontNormal,
+                // Smart title: a smaller second line below the operator name. It is a detail that appears only when
+                // zooming in, after the name, while the name eases up to make room for it.
+                var smartTitle = item.SmartTitleText;
+                if (smartTitle != null)
+                {
+                    var subtitleFont = CanvasScale > 1.8f ? Fonts.FontNormal : Fonts.FontSmall;
+                    var subtitleSize = MathF.Min(GetGraphFontSize(subtitleFont), visibleLineHeight * SmartTitleHeightRatio);
+                    var subtitleFade = CanvasScale.RemapAndClamp(SmartTitleFadeInStartZoom, SmartTitleFadeInEndZoom, 0, 1);
+                    if (subtitleFade > 0)
+                    {
+                        fontSize = MathUtils.Lerp(fontSize,
+                                                  MathF.Min(fontSize, visibleLineHeight * (1 - SmartTitleHeightRatio)),
+                                                  subtitleFade);
+                        var centeredLabelY = pMin.Y + (visibleLineHeight - fontSize) / 2;
+                        var raisedLabelY = pMin.Y + (visibleLineHeight - fontSize - subtitleSize) / 2;
+                        labelY = MathUtils.Lerp(centeredLabelY, raisedLabelY, subtitleFade);
+                        var subtitlePos = new Vector2(MathF.Round(pMin.X + 8 * CanvasScale), MathF.Round(labelY + fontSize));
+                        var subtitleColor = labelColor.Fade(0.75f * subtitleFade * CanvasScale.RemapAndClamp(0.3f, 0.7f, 0, 1));
+                        DrawSmartTitle(drawList, item, smartTitle, subtitleFont, subtitleSize, subtitlePos,
+                                       availableLabelWidth * CanvasScale, subtitleColor);
+                    }
+                }
+
+                var labelPos = new Vector2(MathF.Round(pMin.X + 8 * CanvasScale), MathF.Round(labelY));
+
+                drawList.AddText(font,
                                  fontSize,
                                  labelPos,
                                  labelColor.Fade(CanvasScale.RemapAndClamp(0.3f, 0.7f, 0, 1)),
-                                 name.AddSpacesForImGuiOutput());
+                                 labelText);
             }
         }
 
@@ -317,10 +346,12 @@ internal sealed partial class MagGraphView
                 var indicatorPos = new Vector2(pMinVisible.X + 5 * CanvasScale, pMaxVisible.Y - 5 * CanvasScale);
 
                 var isSnappedToAnInput = InputSnapper.BestInputMatch.Item != null; 
-                
+
+                var segments = CanvasScale > 1.8f ? 12 : 8;
+
                 if (!isItemHovered || isSnappedToAnInput)
                 {
-                    drawList.AddCircle(indicatorPos, 3, UiColors.ForegroundFull.Fade(Blink));
+                    drawList.AddCircle(indicatorPos, 3f * CanvasScale, UiColors.ForegroundFull.Fade(Blink), segments, 2f * CanvasScale);
                 }
                 else
                 {
@@ -355,7 +386,7 @@ internal sealed partial class MagGraphView
                         if (!TypeNameRegistry.Entries.TryGetValue(_context.DraggedPrimaryOutputType, out var typeName))
                             typeName = _context.DraggedPrimaryOutputType.Name;
 
-                        ImGui.PushFont(Fonts.FontSmall);
+                        ImGui.PushFont(Fonts.FontNormal);
                         ImGui.TextColored(UiColors.TextMuted, typeName + " inputs");
                         ImGui.PopFont();
 
@@ -401,14 +432,18 @@ internal sealed partial class MagGraphView
 
         var borderColor = ColorVariations.OperatorOutline.Apply(typeColor);
         IReadOnlyList<ISlot> multiInputSlots = null;
-        if (CanvasScale > 0.25f)
+        if (CanvasScale > 0.5f)
         {
             // Input labels...
             if ((customUiResult & OpUi.CustomUiResult.PreventInputLabels) == 0)
             {
                 int inputIndex;
                 var itemWidth = pMax.X - pMin.X;
-                var labelFontSize = Fonts.FontSmall.FontSize / T3Ui.UiScaleFactor * Fonts.FontSmall.Scale * smallFontScaleFactor;
+
+                var inputLabelReferenceSize = GetGraphFontSize(Fonts.FontNormal);
+                var labelFontSize = MathF.Min(inputLabelReferenceSize * Fonts.FontNormal.Scale * canvasTextScaleFactor,
+                                              inputLabelReferenceSize);
+                var reservedValueWidth = Fonts.FontNormal.CalcTextSizeA(labelFontSize, float.MaxValue, 0, "-000.000").X;
                 for (inputIndex = 0; inputIndex < item.InputLines.Length; inputIndex++)
                 {
                     var inputLine = item.InputLines[inputIndex];
@@ -459,9 +494,8 @@ internal sealed partial class MagGraphView
                     }
 
                     
-                    var yCenter = pMin.Y + GridSizeOnScreen.Y * (inputIndex + 0.5f) - labelFontSize / 2 - 2;
-                    var labelPos = new Vector2(pMin.X + 8 * CanvasScale, yCenter);
                     var label = inputLine.InputUi.InputDefinition.Name ?? "?";
+                    
                     if (inputLine.MultiInputIndex > 0)
                     {
                         label = " +" + inputLine.MultiInputIndex;
@@ -478,17 +512,9 @@ internal sealed partial class MagGraphView
                         }
                     }
 
-                    drawList.AddText(Fonts.FontSmall,
-                                     labelFontSize,
-                                     labelPos,
-                                     labelColor.Fade(0.7f * CanvasScale.RemapAndClamp(0.3f,0.7f, 0,1) ),
-                                     label
-                                    );
-
-                    // Draw Value if possible
+                    var valueAsString = string.Empty;
                     if (CanvasScale > 0.4f)
                     {
-                        string valueAsString;
                         if (multiInputSlots != null && inputLine.MultiInputIndex < multiInputSlots.Count)
                         {
                             var multiInputSlot = multiInputSlots[inputLine.MultiInputIndex];
@@ -498,31 +524,81 @@ internal sealed partial class MagGraphView
                         {
                             valueAsString = ValueUtils.GetValueString(item.Instance.GetInput(inputLine.Input.Id));
                         }
+                    }
 
-                        if (!string.IsNullOrWhiteSpace(valueAsString))
+                    // Spaced for reading ("RotationAxis" -> "Rotation Axis"). 
+                    var labelText = label.AddSpacesForImGuiOutput();
+
+                    var labelX = pMin.X + 8 * CanvasScale;
+                    var valueRightEdge = pMin.X + (item.Size.X - 5) * CanvasScale;
+                    var hasValue = !string.IsNullOrWhiteSpace(valueAsString);
+                    var valueWidth = 0f;
+                    var isValueOnSecondLine = false;
+                    var labelWidth = item.InputLines[inputIndex].MeasuredLabel.GetWidth(Fonts.FontNormal, labelFontSize, label, labelText);
+
+                    if (hasValue)
+                    {
+                        // Values are measured at the size they are drawn with; ImGui.CalcTextSize() would return the
+                        // width at the atlas size (UiScaleFactor larger) and push the value off the right edge.
+                        valueWidth = Fonts.FontNormal.CalcTextSizeA(labelFontSize, float.MaxValue, 0, valueAsString).X;
+
+                        // A row is tall enough for two lines, so a value without room beside its input name moves
+                        // onto the line below it rather than overlapping the name. The decision uses at least the
+                        // width of a typical value, so an animated value gaining a digit or a sign doesn't flip the
+                        // row between one and two lines every few frames.
+                        var layoutWidth = MathF.Max(valueWidth, reservedValueWidth);
+                        isValueOnSecondLine = valueRightEdge - layoutWidth < labelX + labelWidth + MinLabelValueGap * CanvasScale;
+                    }
+
+                    // A value on its own line makes the text two lines tall; centering that block in the row lifts
+                    // the pair by half a line instead of pushing the value into the row below.
+                    var textBlockHeight = isValueOnSecondLine ? labelFontSize * 2 : labelFontSize;
+                    var labelPos = new Vector2(MathF.Round(labelX),
+                                               MathF.Round(pMin.Y + GridSizeOnScreen.Y * (inputIndex + 0.5f) - textBlockHeight / 2 - 2));
+
+                    // A name wider than the node is first drawn smaller, and only cut short where that isn't enough.
+                    var availableLabelWidth = valueRightEdge - labelX;
+                    var labelDrawSize = labelFontSize;
+                    var isLabelCut = false;
+                    var fittedLength = 0;
+                    var fittedWidth = 0f;
+                    if (labelWidth > availableLabelWidth)
+                    {
+                        var shrinkFactor = MathF.Max(availableLabelWidth / labelWidth, MinInputLabelShrinkFactor);
+                        labelDrawSize = labelFontSize * shrinkFactor;
+                        isLabelCut = labelWidth * shrinkFactor > availableLabelWidth;
+                        if (isLabelCut)
                         {
-                            ImGui.PushStyleColor(ImGuiCol.Text, labelColor.Rgba);
-                            var valueColor = labelColor;
-                            valueColor.Rgba.W *= 0.6f;
-
-                            ImGui.PushFont(Fonts.FontSmall);
-                            var labelSize = ImGui.CalcTextSize(valueAsString) * smallFontScaleFactor;
-                            ImGui.PopFont();
-
-                            var valuePos = new Vector2(pMin.X + (item.Size.X - 5) * CanvasScale - labelSize.X, labelPos.Y);
-
-                            if (!string.IsNullOrEmpty(valueAsString))
-                            {
-                                drawList.AddText(Fonts.FontSmall,
-                                                 labelFontSize,
-                                                 valuePos,
-                                                 labelColor.Fade(0.5f),
-                                                 valueAsString
-                                                );
-                            }
-
-                            ImGui.PopStyleColor();
+                            fittedWidth = item.InputLines[inputIndex].MeasuredLabel.GetFittingLength(Fonts.FontNormal, labelDrawSize,
+                                                                                                    availableLabelWidth, labelText,
+                                                                                                    LabelCutSuffix, out fittedLength);
                         }
+                    }
+
+                    var labelDrawPos = new Vector2(labelPos.X, MathF.Round(labelPos.Y + (labelFontSize - labelDrawSize) / 2));
+                    var labelDrawColor = labelColor.Fade(0.7f * CanvasScale.RemapAndClamp(0.3f, 0.7f, 0, 1));
+                    if (isLabelCut)
+                    {
+                        drawList.AddText(Fonts.FontNormal, labelDrawSize, labelDrawPos, labelDrawColor, labelText[..fittedLength]);
+                        drawList.AddText(Fonts.FontNormal, labelDrawSize, labelDrawPos + new Vector2(fittedWidth, 0), labelDrawColor,
+                                         LabelCutSuffix);
+                    }
+                    else
+                    {
+                        drawList.AddText(Fonts.FontNormal, labelDrawSize, labelDrawPos, labelDrawColor, labelText);
+                    }
+
+                    if (hasValue)
+                    {
+                        var valuePos = new Vector2(MathF.Round(MathF.Max(valueRightEdge - valueWidth, labelPos.X)),
+                                                   MathF.Round(labelPos.Y + (isValueOnSecondLine ? labelFontSize : 0)));
+
+                        drawList.AddText(Fonts.FontNormal,
+                                         labelFontSize,
+                                         valuePos,
+                                         labelColor.Fade(0.5f),
+                                         valueAsString
+                                        );
                     }
                 }
 
@@ -534,20 +610,21 @@ internal sealed partial class MagGraphView
                     if (outputLine.OutputUi == null)
                         continue;
 
-                    ImGui.PushFont(Fonts.FontSmall);
-                    var outputDefinitionName = outputLine.OutputUi.OutputDefinition.Name.AddSpacesForImGuiOutput();
-                    var outputLabelSize = ImGui.CalcTextSize(outputDefinitionName);
-                    ImGui.PopFont();
-
-                    var fontSizeRatio = labelFontSize / Fonts.FontSmall.FontSize;
-                    var scaledLabelWidth = outputLabelSize.X * fontSizeRatio;
+                    var outputName = outputLine.OutputUi.OutputDefinition.Name;
+                    var outputDefinitionName = outputName.AddSpacesForImGuiOutput();
+                    var scaledLabelWidth = item.OutputLines[outputIndex].MeasuredLabel.GetWidth(Fonts.FontNormal,
+                                                                                                labelFontSize * Fonts.FontNormal.Scale,
+                                                                                                outputName,
+                                                                                                outputDefinitionName);
 
                     var visibleLineHeight = GridSizeOnScreen.Y;
                     var yCenter = pMin.Y + visibleLineHeight * outputLine.VisibleIndex + visibleLineHeight / 2 - labelFontSize / 2;
+                    var outputLabelPos = new Vector2(MathF.Round(pMin.X + MagGraphItem.Width * CanvasScale - scaledLabelWidth - 8 * CanvasScale),
+                                                     MathF.Round(yCenter));
 
-                    drawList.AddText(Fonts.FontSmall,
+                    drawList.AddText(Fonts.FontNormal,
                                      labelFontSize,
-                                     new Vector2(pMin.X + MagGraphItem.Width * CanvasScale - scaledLabelWidth - 8 * CanvasScale, yCenter),
+                                     outputLabelPos,
                                      labelColor.Fade(0.7f * CanvasScale.RemapAndClamp(0.3f, 0.7f, 0, 1)),
                                      outputDefinitionName);
                 }
@@ -558,13 +635,17 @@ internal sealed partial class MagGraphView
         {
             // Animation indicator
             var indicatorCount = 0;
-            if (item.Instance.Parent.Symbol.Animator.IsInstanceAnimated(item.Instance))
+            // The parent symbol, not Instance.Parent: that resolves the parent instance by path under a lock.
+            if (item.SymbolChild?.Parent?.Animator.IsInstanceAnimated(item.Instance) == true)
             {
                 DrawIndicator(drawList, UiColors.StatusAnimated, idleFadeFactor, pMin, pMax, CanvasScale, ref indicatorCount, "is animated");
             }
 
-            // Pinned indicator
-            if (context.Selector.PinnedIds.Contains(item.Instance.SymbolChildId))
+            // Pinned indicator. Focus mode has no output window, so the background takes its place.
+            var isPinned = LayoutHandling.FocusMode
+                               ? context.ProjectView.GraphImageBackground.OutputSymbolChildId == item.Instance.SymbolChildId
+                               : context.Selector.IsPinned(item.Instance.SymbolChildId);
+            if (isPinned)
             {
                 DrawIndicator(drawList, UiColors.Selection, idleFadeFactor, pMin, pMax, CanvasScale, ref indicatorCount, "is pinned");
             }
@@ -598,15 +679,22 @@ internal sealed partial class MagGraphView
 
             if (!string.IsNullOrEmpty(item.ChildUi.Comment))
             {
-                ImGui.SetCursorScreenPos(new Vector2(pMax.X, pMin.Y) + Vector2.Round(new Vector2(-5, -1) * (T3Ui.UiScaleFactor + CanvasScale)));
-                if (ImGui.InvisibleButton("#comment", new Vector2(15, 15)))
+                ImGui.PushID(item.Id.GetHashCode());
+
+                var commentIconSize = new Vector2(Icons.FontSize);
+                ImGui.SetCursorScreenPos(new Vector2(pMax.X, pMin.Y) + Vector2.Round(new Vector2(-5, -1) * (T3Ui.UiScaleFactor + CanvasScale)
+                                                                                       + (new Vector2(15) - commentIconSize) * 0.5f));
+                if (ImGui.InvisibleButton("#comment", commentIconSize))
                 {
                     context.Selector.SetSelection(item.ChildUi, item.Instance);
                     context.EditCommentDialog.ShowNextFrame();
                 }
 
                 Icons.DrawIconOnLastItem(Icon.Comment, UiColors.ForegroundFull);
-                CustomComponents.TooltipForLastItem(UiColors.Text, item.ChildUi.Comment, null, false);
+                if (!_context.HideHoverTooltips)
+                    CustomComponents.TooltipForLastItem(UiColors.Text, item.ChildUi.Comment, null, false);
+
+                ImGui.PopID();
             }
 
             // Non-Lib indicator 
@@ -627,6 +715,10 @@ internal sealed partial class MagGraphView
 
         if (CanvasScale < 0.5f)
             return;
+
+        var isTabInsertionItem = GraphStates.TryGetItemForTabInsertion(context, out var tabInsertionItem) && tabInsertionItem == item;
+        var tabInsertionDirection = isTabInsertionItem ? GraphStates.GetTabInsertionDirection(item) : MagGraphItem.Directions.Vertical;
+        var isTabInsertingUpstream = isTabInsertionItem && GraphStates.IsTabInsertingUpstream;
 
         // Draw free input sockets...
         MagGraphItem.InputAnchorPoint inputAnchor = default;
@@ -652,7 +744,12 @@ internal sealed partial class MagGraphView
                 Vector2.Distance(ImGui.GetMousePos(), center) < 7 * CanvasScale &&
                 context.StateMachine.CurrentState == GraphStates.Default;
 
-            var fillColor = isInputHovered
+            // Previews where Ctrl+Tab would insert: the first two anchors are the first input line, above and on the left.
+            var isTabInsertionAnchor = isTabInsertingUpstream
+                                       && inputIndex <= 1
+                                       && inputAnchor.Direction == tabInsertionDirection;
+
+            var fillColor = isInputHovered || isTabInsertionAnchor
                                 ? ColorVariations.Highlight.Apply(type2UiProperties.Color)
                                 : ColorVariations.OperatorOutline.Apply(type2UiProperties.Color);
             var anchorOutlineColor = ColorVariations.OperatorOutline.Apply(type2UiProperties.Color);
@@ -661,10 +758,9 @@ internal sealed partial class MagGraphView
             {
                 
                 var pp = new Vector2(center.X, pMinVisible.Y);
-                if (isInputHovered)
+                if (isInputHovered || isTabInsertionAnchor)
                 {
-                    //var showTriangleAnchor = true;
-                    var hoverOutputFactor = isInputHovered ? 1.3f : 1;
+                    const float hoverOutputFactor = 1.3f;
 
                     drawList.AddCircleFilled(center, (3 + 2 * hoverOutputFactor) * CanvasScale - 1, fillColor, 12);
                     drawList.AddCircle(center, (3 + 2 * hoverOutputFactor) * CanvasScale, anchorOutlineColor, 12);
@@ -682,7 +778,7 @@ internal sealed partial class MagGraphView
                     // This will later be used for by DefaultState to create a connection
                     
                     var hasSnappedConnection = inputAnchor.InputLine.ConnectionIn is { IsSnapped: true };
-                    if (hasSnappedConnection)
+                    if (hasSnappedConnection || !isInputHovered)
                     {
                         // Snapped connections are handled by outputs
                     }
@@ -694,7 +790,7 @@ internal sealed partial class MagGraphView
                         _context.ActiveTargetItem = item;
 
                         // Show tooltip with output name and type
-                        if (item.Variant == MagGraphItem.Variants.Operator)
+                        if (item.Variant == MagGraphItem.Variants.Operator && !_context.HideHoverTooltips)
                         {
                             var inputLine = inputAnchor.InputLine;
                             ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
@@ -729,9 +825,10 @@ internal sealed partial class MagGraphView
                 var showTriangleAnchor = true;
 
                 var hasSnappedConnection = inputAnchor.InputLine.ConnectionIn is { IsSnapped: true };
-                if (!hasSnappedConnection && isInputHovered)
+                var isFreeInputHovered = !hasSnappedConnection && isInputHovered;
+                if (isFreeInputHovered || isTabInsertionAnchor)
                 {
-                    var hoverOutputFactor = isInputHovered ? 1.3f : 1;
+                    const float hoverOutputFactor = 1.3f;
 
                     drawList.AddCircleFilled(center, (1 + 2 * hoverOutputFactor) * CanvasScale - 1, fillColor, 12);
                     drawList.AddCircle(center, (1 + 2 * hoverOutputFactor) * CanvasScale, anchorOutlineColor, 12);
@@ -745,7 +842,10 @@ internal sealed partial class MagGraphView
                     drawList.AddRectFilled(center + new Vector2(0, -e),
                                            center + new Vector2(1, e + 1),
                                            anchorOutlineColor);
+                }
 
+                if (isFreeInputHovered)
+                {
                     // This will later be used for by DefaultState to create a connection
                     //var contextActiveSourceOutputId = inputAnchor.SlotId;
                     // TODO: Only do this if not snapped. Otherwise output is preferred.
@@ -755,7 +855,7 @@ internal sealed partial class MagGraphView
                     _context.ActiveItem = item;
 
                     // Show tooltip with output name and type
-                    if (item.Variant == MagGraphItem.Variants.Operator)
+                    if (item.Variant == MagGraphItem.Variants.Operator && !_context.HideHoverTooltips)
                     {
                         var inputLine = inputAnchor.InputLine;
                         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
@@ -836,7 +936,9 @@ internal sealed partial class MagGraphView
         }
 
         // Draw output sockets...
+
         var count = item.GetOutputAnchorCount();
+        var isAnyOutputAnchorHovered = false;
         MagGraphItem.OutputAnchorPoint outputAnchor = default;
         for (var index = 0; index < count; index++)
         {
@@ -906,10 +1008,19 @@ internal sealed partial class MagGraphView
                                   && Vector2.Distance(ImGui.GetMousePos(), center) < 7 * CanvasScale
                                   && context.StateMachine.CurrentState == GraphStates.Default;
             
+            // Previews where Tab would insert, which is always at the first output line.
+            var isTabInsertionAnchor = isTabInsertionItem
+                                       && !isTabInsertingUpstream
+                                       && outputAnchor.OutputLineIndex == 0
+                                       && outputAnchor.Direction == tabInsertionDirection;
+            var showPlus = isOutputHovered || isTabInsertionAnchor;
+            isAnyOutputAnchorHovered |= isOutputHovered;
+
             var anchorOutlineColor = ColorVariations.OperatorOutline.Apply(type2UiProperties.Color);
 
+            // Additional outputs are colored like their type, so they read as belonging to it.
             var fillColor = ColorVariations.OperatorBackground.Apply(type2UiProperties.Color);
-            if (isOutputHovered)
+            if (showPlus)
             {
                 fillColor = ColorVariations.Highlight.Apply(type2UiProperties.Color);
             }
@@ -918,18 +1029,18 @@ internal sealed partial class MagGraphView
                 fillColor = ColorVariations.ConnectionLines.Apply(type2UiProperties.Color).Fade(Blink);
             }
 
-            var hoverOutputFactor = isOutputHovered ? 1.3f : 1;
+            var hoverOutputFactor = showPlus ? 1.3f : 1;
  
             if (!hasSnappedConnection
                 || isItemHovered
-                || isOutputHovered)
+                || showPlus)
             {
-                var radius = MathF.Min((2 + 2 * hoverOutputFactor) , 10) * CanvasScale;
+                var radius =  4 * hoverOutputFactor * CanvasScale;
                 drawList.AddCircleFilled(center, radius - 1, fillColor, 12);
                 drawList.AddCircle(center, radius, anchorOutlineColor, 12);
             }
 
-            if (isOutputHovered)
+            if (showPlus)
             {
                 var e = MathF.Round(2 * CanvasScale);
                 drawList.AddRectFilled(center + new Vector2(-e, 0),
@@ -939,7 +1050,10 @@ internal sealed partial class MagGraphView
                 drawList.AddRectFilled(center + new Vector2(0, -e),
                                        center + new Vector2(1, e + 1),
                                        anchorOutlineColor);
+            }
 
+            if (isOutputHovered)
+            {
                 // This will later be used for by DefaultState to create a connection
                 var contextActiveSourceOutputId = outputAnchor.SlotId;
                 _context.ActiveSourceItem = item;
@@ -947,110 +1061,91 @@ internal sealed partial class MagGraphView
                 _context.ActiveOutputDirection = outputAnchor.Direction;
 
                 // Show tooltip with output name and type
-                if (item.Variant == MagGraphItem.Variants.Operator)
+                if (item.Variant == MagGraphItem.Variants.Operator
+                    && !_context.HideHoverTooltips
+                    && item.TryGetOutputLine(contextActiveSourceOutputId, out var outputLine))
                 {
-                    var outputLine = item.OutputLines.FirstOrDefault(o => o.Id == contextActiveSourceOutputId);
-
-                    if (outputLine.Id == contextActiveSourceOutputId)
-                    {
-                        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
-                        ImGui.BeginTooltip();
-                        ImGui.TextUnformatted(outputLine.OutputUi.OutputDefinition.Name);
-                        var type = outputLine.OutputUi.OutputDefinition.ValueType;
-                        var typeName = type.Name;
-                        if (typeName == "Single")
-                            typeName = "Float";
-
-                        var uiProperties = TypeUiRegistry.GetPropertiesForType(type);
-                        ImGui.PushStyleColor(ImGuiCol.Text, uiProperties.Color.Rgba);
-                        ImGui.TextUnformatted(typeName);
-                        ImGui.PopStyleColor();
-                        if (outputLine.Output.DirtyFlag.Trigger != DirtyFlagTrigger.None)
-                        {
-                            if (outputLine.Output.DirtyFlag.Trigger != DirtyFlagTrigger.Animated)
-                            {
-                                ImGui.TextUnformatted("(Cache invalidating)");
-                            }
-                            else if (outputLine.Output.DirtyFlag.Trigger != DirtyFlagTrigger.Always)
-                            {
-                                ImGui.TextUnformatted("(always evaluated)");
-                            }
-
-                        }
-                        ToolTipContentDrawer.DrawForOutput(outputLine.Output, out var xxx);
-
-                        ImGui.EndTooltip();
-                        ImGui.PopStyleVar();
-                    }
+                    DrawOutputTooltip(item, outputLine.Output);
                 }
             }
         }
 
-        // Draw additional output indicator
-        if (item.Variant == MagGraphItem.Variants.Operator)
+        // Additional outputs without a row are small circles in the node's bottom-right corner. They
+        // use their type's color and can be clicked and dragged like the primary output.
+        if (item.Variant == MagGraphItem.Variants.Operator && item.HiddenOutputIndices.Length > 0)
         {
-            if (item.HasHiddenOutputs)
+            var instance = item.Instance;
+            var hiddenIndices = item.HiddenOutputIndices;
+            var hiddenCount = hiddenIndices.Length;
+
+            var hoveredHiddenIndex = -1;
+            if (instance != null
+                && !isAnyOutputAnchorHovered
+                && IsHovered
+                && context.StateMachine.CurrentState == GraphStates.Default)
             {
-                if (_context.StateMachine.CurrentState == GraphStates.PickOutput && _context.ActiveItem == item)
+                var mousePos = ImGui.GetMousePos();
+                var hoveredDistance = float.MaxValue;
+                for (var hiddenIndex = 0; hiddenIndex < hiddenCount; hiddenIndex++)
                 {
-                    OutputPicking.DrawAdditionOutputSelector(context);
+                    var outputIndex = hiddenIndices[hiddenIndex];
+                    if (outputIndex >= instance.Outputs.Count)
+                        continue;
+
+                    var markerCenter = GetAdditionalOutputMarkerPosition(pMin, pMax, CanvasScale, hiddenIndex);
+                    var distance = Vector2.Distance(mousePos, markerCenter);
+                    if (distance > 6 * CanvasScale || distance >= hoveredDistance)
+                        continue;
+
+                    hoveredDistance = distance;
+                    hoveredHiddenIndex = hiddenIndex;
                 }
-                else
-                {
-                    var padding = 0.1f;
-                    var p = pMaxVisible - new Vector2(GridSizeOnScreen.Y * padding, GridSizeOnScreen.Y * padding);
-                    var area = new ImRect(p + new Vector2(-0.4f, -0.5f) * CanvasScale * 7,
-                                          p + new Vector2(0.4f, 0.5f) * CanvasScale * 7);
+            }
 
-                    // Don't react to the toggle (tooltip or click) when another window covers the graph.
-                    var isToggleHovered = IsHovered && area.Contains(ImGui.GetMousePos());
+            for (var hiddenIndex = 0; hiddenIndex < hiddenCount; hiddenIndex++)
+            {
+                var outputIndex = hiddenIndices[hiddenIndex];
+                if (instance == null || outputIndex >= instance.Outputs.Count)
+                    continue;
 
-                    //var opacity = hoverProgress.RemapAndClamp(0, 1, 0.1f, 0.7f);
-                    drawList.AddTriangleFilled(
-                                               p + new Vector2(-0.4f, -0.5f) * CanvasScale * 4,
-                                               p + new Vector2(0.4f, 0) * CanvasScale * 4,
-                                               p + new Vector2(-0.4f, 0.5f) * CanvasScale * 4,
-                                               UiColors.ForegroundFull.Fade(isToggleHovered ? 1 : 0.5f)
-                                              );
+                var output = instance.Outputs[outputIndex];
+                var typeProperties = TypeUiRegistry.GetPropertiesForType(output.ValueType);
+                var markerCenter = GetAdditionalOutputMarkerPosition(pMin, pMax, CanvasScale, hiddenIndex);
 
-                    if (isToggleHovered)
-                    {
-                        ImGui.SetNextWindowPos(p - new Vector2(15, 15));
-                        if (CustomComponents.BeginTooltip())
-                        {
-                            CustomComponents.HintLabel("Show more outputs...");
-                            foreach (var o in item.SymbolUi!.OutputUis.Values)
-                            {
-                                var isVisible = false;
-                                foreach (var visibleOutput in item.OutputLines)
-                                {
-                                    if (visibleOutput.Id != o.Id) continue;
-                                    isVisible = true;
-                                    break;
-                                }
+                var fillColor = hiddenIndex == hoveredHiddenIndex
+                                    ? ColorVariations.Highlight.Apply(typeProperties.Color)
+                                    : ColorVariations.OperatorBackgroundHover.Apply(typeProperties.Color);
+                var outlineColor = ColorVariations.OperatorOutline.Apply(typeProperties.Color);
 
-                                if (isVisible)
-                                    continue;
+                var markerRadius = AdditionalOutputMarkerRadius * CanvasScale * (hiddenIndex == hoveredHiddenIndex ? 1.4f : 1);
 
-                                ImGui.TextUnformatted(o.OutputDefinition.Name);
-                                ImGui.SameLine();
-                                ImGui.PushStyleColor(ImGuiCol.Text, UiColors.TextMuted.Rgba);
-                                ImGui.TextUnformatted($" <{o.OutputDefinition.ValueType.Name}>");
-                                ImGui.PopStyleColor();
-                            }
+                drawList.AddCircleFilled(markerCenter, markerRadius, fillColor, 12);
+                drawList.AddCircle(markerCenter, markerRadius, outlineColor, 12);
+            }
 
-                            CustomComponents.EndTooltip();
-                        }
+            if (hoveredHiddenIndex >= 0 && instance != null)
+            {
+                var output = instance.Outputs[hiddenIndices[hoveredHiddenIndex]];
+                var markerCenter = GetAdditionalOutputMarkerPosition(pMin, pMax, CanvasScale, hoveredHiddenIndex);
 
-                        if (ImGui.IsMouseClicked(ImGuiMouseButton.Left)
-                            || ImGui.IsMouseClicked(ImGuiMouseButton.Right))
-                        {
-                            ImGui.OpenPopup("pickOutput");
-                            _context.StateMachine.SetState(GraphStates.PickOutput, context);
-                            _context.ActiveItem = item;
-                        }
-                    }
-                }
+                _context.ActiveSourceItem = item;
+                _context.ActiveSourceOutputId = output.Id;
+
+                // Clicking inserts the new operator to the right, so it snaps to the source once added.
+                _context.ActiveOutputDirection = MagGraphItem.Directions.Horizontal;
+
+                var plusColor = ColorVariations.OperatorOutline.Apply(TypeUiRegistry.GetPropertiesForType(output.ValueType).Color);
+                var e = MathF.Round(1.5f * CanvasScale);
+                drawList.AddRectFilled(markerCenter + new Vector2(-e, 0),
+                                       markerCenter + new Vector2(e + 1, 1),
+                                       plusColor);
+
+                drawList.AddRectFilled(markerCenter + new Vector2(0, -e),
+                                       markerCenter + new Vector2(1, e + 1),
+                                       plusColor);
+
+                if (!_context.HideHoverTooltips)
+                    DrawOutputTooltip(item, output);
             }
         }
 
@@ -1058,44 +1153,27 @@ internal sealed partial class MagGraphView
         {
             var instance = item.Instance;
 
-            // SkillQuest feedback takes precedence over the op's own IStatusProvider so
-            // training hints can override status from operators that already self-report.
-            var statusLevel = IStatusProvider.StatusLevel.Undefined;
-            string? statusMessage = null;
-            var badgeAlpha = 1f;
-            var feedback = SkillTraining.ActiveLevelFeedback;
-            if (feedback != null && feedback.TryGetOpStatus(instance.SymbolChildId, out var feedbackLevel, out var feedbackMessage))
-            {
-                statusLevel = feedbackLevel;
-                statusMessage = feedbackMessage;
-                badgeAlpha = feedback.GetOpHintAlpha(instance.SymbolChildId, feedbackLevel);
-            }
-            else if (instance is IStatusProvider statusProvider)
-            {
-                statusLevel = statusProvider.GetStatusLevel();
-                statusMessage = statusProvider.GetStatusMessage();
-            }
-
-            if (statusLevel != IStatusProvider.StatusLevel.Success
-                && statusLevel != IStatusProvider.StatusLevel.Undefined
-                && badgeAlpha > 0f)
+            if (TryGetNodeStatus(instance, out var statusLevel, out var statusMessage, out var badgeAlpha, out var isProblemInside))
             {
                 ImGui.PushID(item.Id.GetHashCode());
-                ImGui.SetCursorScreenPos(pMinVisible + new Vector2(8, -7));
-                ImGui.InvisibleButton("#warning", new Vector2(15, 15));
-                var color = (statusLevel switch
-                                {
-                                    IStatusProvider.StatusLevel.Tip     => UiColors.StatusActivated,
-                                    IStatusProvider.StatusLevel.Notice  => UiColors.StatusAttention,
-                                    IStatusProvider.StatusLevel.Warning => UiColors.StatusWarning,
-                                    IStatusProvider.StatusLevel.Error   => UiColors.StatusError,
-                                    _                                   => UiColors.StatusError
-                                }).Fade(badgeAlpha);
+                ImGui.SetCursorScreenPos(pMinVisible + new Vector2(8, -7) * T3Ui.UiScaleFactor);
+                ImGui.InvisibleButton("#warning", new Vector2(Icons.FontSize));
+                var color = GetStatusColor(statusLevel);
                 var icon = statusLevel == IStatusProvider.StatusLevel.Tip ? Icon.Tip : Icon.Warning;
-                Icons.DrawIconOnLastItem(icon, color);
-                if (ImGui.IsItemHovered())
+                Icons.DrawIconOnLastItem(icon, color.Fade(badgeAlpha));
+                if (ImGui.IsItemHovered() && !_context.HideHoverTooltips)
                 {
-                    CustomComponents.TooltipForLastItem(color, statusLevel.ToString(), statusMessage, false);
+                    // Status colors are too dark to read on the default tooltip background
+                    ImGui.PushStyleColor(ImGuiCol.PopupBg, UiColors.BackgroundFull.Rgba);
+                    if (isProblemInside)
+                    {
+                        CustomComponents.TooltipForLastItem(color, $"{statusLevel} inside", DescribeProblemInside(instance), false);
+                    }
+                    else
+                    {
+                        CustomComponents.TooltipForLastItem(color, statusLevel.ToString(), statusMessage, false);
+                    }
+                    ImGui.PopStyleColor();
                 }
                 ImGui.PopID();
                 
@@ -1115,16 +1193,20 @@ internal sealed partial class MagGraphView
 
             if (UserSettings.Config.ShowOperatorStats)
             {
+                ImGui.PushID(item.Id.GetHashCode());
+
                 var s = item.Size.Y * 0.15f * CanvasScale;
                 ImGui.SetCursorScreenPos(pMinVisible + new Vector2(s, pMaxVisible.Y - pMinVisible.Y - s));
                 ImGui.InvisibleButton("#status", new Vector2(s, s));
                 Icons.DrawIconOnLastItem(Icon.HelpOutline, Color.White with {A = 0.1f});
 
-                if (ImGui.BeginItemTooltip())
+                if (!_context.HideHoverTooltips && ImGui.BeginItemTooltip())
                 {
                     DrawInstanceStatus(instance);
                     ImGui.EndTooltip();
                 }
+
+                ImGui.PopID();
             }
         }
 
@@ -1167,23 +1249,129 @@ internal sealed partial class MagGraphView
 
 
 
+    /// <summary>
+    /// Positions a small circle for an output without a row. The circles are laid out in a row in the
+    /// node's bottom-right corner, with a constant gap, and stay inside its outline.
+    /// </summary>
+    private static Vector2 GetAdditionalOutputMarkerPosition(Vector2 nodeMin, Vector2 nodeMax, float canvasScale, int index)
+    {
+        var radius = AdditionalOutputMarkerRadius * canvasScale;
+        var spacing = AdditionalOutputMarkerSpacing * canvasScale;
+
+        // The drawn node background is inset from the logical node rect; these margins keep the
+        // circles inside it while matching positions between drawing and drag previews.
+        var marginX = radius + 3 * canvasScale;
+        var marginY = radius + 5 * canvasScale;
+
+        var x = nodeMax.X - marginX - index * spacing;
+        x = MathF.Max(x, nodeMin.X + marginX);
+        var y = nodeMax.Y - marginY;
+        return new Vector2(x, y);
+    }
+
+    /// <summary>
+    /// Screen position of the circle for an output without a row, so drag previews can start there.
+    /// </summary>
+    private bool TryGetAdditionalOutputMarkerPosition(MagGraphItem item, ISlot output, out Vector2 positionOnScreen)
+    {
+        positionOnScreen = default;
+        var hiddenIndices = item.HiddenOutputIndices;
+        if (hiddenIndices.Length == 0)
+            return false;
+
+        var instance = item.Instance;
+        if (instance == null)
+            return false;
+
+        var hiddenIndex = -1;
+        for (var i = 0; i < hiddenIndices.Length; i++)
+        {
+            var outputIndex = hiddenIndices[i];
+            if (outputIndex >= instance.Outputs.Count)
+                continue;
+
+            if (instance.Outputs[outputIndex].Id != output.Id)
+                continue;
+
+            hiddenIndex = i;
+            break;
+        }
+
+        if (hiddenIndex < 0)
+            return false;
+
+        var nodeMin = TransformPosition(item.DampedPosOnCanvas);
+        var nodeMax = TransformPosition(item.DampedPosOnCanvas + item.Size);
+        positionOnScreen = GetAdditionalOutputMarkerPosition(nodeMin, nodeMax, CanvasScale, hiddenIndex);
+        return true;
+    }
+
+    /// <summary>
+    /// Screen position of the circle of an additional output, whether it currently has a row or not.
+    /// </summary>
+    private bool TryGetAdditionalOutputAnchorPosition(MagGraphItem item, MagGraphItem.OutputLine outputLine, out Vector2 positionOnScreen)
+    {
+        if (TryGetAdditionalOutputMarkerPosition(item, outputLine.Output, out positionOnScreen))
+            return true;
+
+        var posOnCanvas = item.DampedPosOnCanvas + new Vector2(MagGraphItem.Width, (0.5f + outputLine.VisibleIndex) * MagGraphItem.LineHeight);
+        positionOnScreen = TransformPosition(posOnCanvas) + new Vector2(-2 * CanvasScale, 0);
+        return true;
+    }
+
+    private static void DrawOutputTooltip(MagGraphItem item, ISlot output)
+    {
+        IOutputUi? outputUi = null;
+        item.SymbolUi?.OutputUis.TryGetValue(output.Id, out outputUi);
+        if (outputUi == null)
+            return;
+
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(5, 5));
+        ImGui.BeginTooltip();
+        ImGui.TextUnformatted(outputUi.OutputDefinition.Name);
+        var type = outputUi.OutputDefinition.ValueType;
+        var typeName = type.Name;
+        if (typeName == "Single")
+            typeName = "Float";
+
+        var uiProperties = TypeUiRegistry.GetPropertiesForType(type);
+        ImGui.PushStyleColor(ImGuiCol.Text, uiProperties.Color.Rgba);
+        ImGui.TextUnformatted(typeName);
+        ImGui.PopStyleColor();
+        if (output.DirtyFlag.Trigger != DirtyFlagTrigger.None)
+        {
+            if (output.DirtyFlag.Trigger != DirtyFlagTrigger.Animated)
+            {
+                ImGui.TextUnformatted("(Cache invalidating)");
+            }
+            else if (output.DirtyFlag.Trigger != DirtyFlagTrigger.Always)
+            {
+                ImGui.TextUnformatted("(always evaluated)");
+            }
+        }
+
+        ToolTipContentDrawer.DrawForOutput(output, out _);
+        ImGui.EndTooltip();
+        ImGui.PopStyleVar();
+    }
+
     private void DrawMissingInputIndicator(ImDrawListPtr drawList, MagGraphItem item, Vector2 pMin, MagGraphItem.InputLine inputLine)
     {
         var s = GridSizeOnScreen.Y;
-        var c = pMin + new Vector2(-s * 0.2f, s * 0.45f);
+        var c = pMin + new Vector2(-s * 0.2f, s * 0.5f);
         var s2 = s * 0.4f;
-        drawList.AddTriangleFilled(c + new Vector2(0, -0.2f) * s2,
+        var typeColor = TypeUiRegistry.GetPropertiesForType(inputLine.Type).Color;
+        drawList.AddTriangleFilled(c + new Vector2(0.2f, 0) * s2,
+                                   c + new Vector2(-0.2f, -0.2f) * s2,
                                    c + new Vector2(-0.2f, 0.2f) * s2,
-                                   c + new Vector2(0.2f, 0.2f) * s2,
-                                   //+ new Vector2(8, 9) * CanvasScale
-                                   UiColors.StatusAttention);
+                                   ColorVariations.Highlight.Apply(typeColor));
 
         ImGui.SetCursorScreenPos(c - Vector2.One * s2 / 2);
         ImGui.PushID(item.Id.GetHashCode());
         // Multi-input rows share the same input definition, so the index is needed for a unique ID
         ImGui.PushID(inputLine.InputUi.InputDefinition.Id.GetHashCode() + inputLine.MultiInputIndex);
         ImGui.InvisibleButton("##missingInput", new Vector2(s2, s2));
-        if (ImGui.IsItemHovered())
+        if (ImGui.IsItemHovered() && !_context.HideHoverTooltips)
         {
             CustomComponents.TooltipForLastItem("Requires " + inputLine.InputUi.InputDefinition.Name);
         }
@@ -1236,7 +1424,7 @@ internal sealed partial class MagGraphView
         {
             var mousePos = ImGui.GetMousePos();
             var area= new ImRect(pMin, pMax);
-            if (IsHovered && area.Contains(mousePos))
+            if (IsHovered && !_context.HideHoverTooltips && area.Contains(mousePos))
             {
                 ImGui.BeginTooltip();
                 ImGui.TextUnformatted(tooltip);
@@ -1302,7 +1490,7 @@ internal sealed partial class MagGraphView
         if (previewTextureView == null)
             return false;
 
-        drawList.AddImage((IntPtr)previewTextureView, min,
+        drawList.AddImage((IntPtr)previewTextureView.ImGuiTextureId, min,
                           min + previewSize,
                           uvMin,
                           uvMax,
@@ -1319,6 +1507,148 @@ internal sealed partial class MagGraphView
 
         return true;
     }
+
+    /// <summary>
+    /// What the node's status badge shows: Skill Quest feedback first, then the op's own <see cref="IStatusProvider"/>,
+    /// then problems pushed through <see cref="OperatorDiagnostics"/> by the op itself or by any op nested inside it.
+    /// </summary>
+    private static bool TryGetNodeStatus(Instance instance, out IStatusProvider.StatusLevel statusLevel, out string? statusMessage,
+                                         out float badgeAlpha, out bool isProblemInside)
+    {
+        statusLevel = IStatusProvider.StatusLevel.Undefined;
+        statusMessage = null;
+        badgeAlpha = 1f;
+        isProblemInside = false;
+
+        var feedback = SkillTraining.ActiveLevelFeedback;
+        if (feedback != null && feedback.TryGetOpStatus(instance.SymbolChildId, out var feedbackLevel, out var feedbackMessage))
+        {
+            statusLevel = feedbackLevel;
+            statusMessage = feedbackMessage;
+            badgeAlpha = feedback.GetOpHintAlpha(instance.SymbolChildId, feedbackLevel);
+        }
+        else
+        {
+            if (instance is IStatusProvider statusProvider)
+            {
+                statusLevel = statusProvider.GetStatusLevel();
+                statusMessage = statusProvider.GetStatusMessage();
+            }
+
+            if (statusLevel is IStatusProvider.StatusLevel.Undefined or IStatusProvider.StatusLevel.Success)
+            {
+                if (OperatorDiagnostics.TryGetOwnProblem(instance, out var ownProblem))
+                {
+                    statusLevel = ToStatusLevel(ownProblem!.Statuses);
+                    statusMessage = ownProblem.Message;
+                }
+                else if (OperatorDiagnostics.GetStatusInside(instance) is var statusInside
+                         && statusInside >= OperatorDiagnostics.Statuses.HasWarning)
+                {
+                    statusLevel = ToStatusLevel(statusInside);
+                    isProblemInside = true;
+                }
+            }
+        }
+
+        return statusLevel is not (IStatusProvider.StatusLevel.Undefined or IStatusProvider.StatusLevel.Success)
+               && badgeAlpha > 0f;
+    }
+
+    private static Color GetStatusColor(IStatusProvider.StatusLevel statusLevel)
+    {
+        return statusLevel switch
+                   {
+                       IStatusProvider.StatusLevel.Tip     => UiColors.StatusActivated,
+                       IStatusProvider.StatusLevel.Notice  => UiColors.StatusAttention,
+                       IStatusProvider.StatusLevel.Warning => UiColors.StatusWarning,
+                       _                                   => UiColors.StatusError
+                   };
+    }
+
+    private static IStatusProvider.StatusLevel ToStatusLevel(OperatorDiagnostics.Statuses status)
+    {
+        return status == OperatorDiagnostics.Statuses.HasError
+                   ? IStatusProvider.StatusLevel.Error
+                   : IStatusProvider.StatusLevel.Warning;
+    }
+
+    /** The nested op names leading to the most severe problem inside, followed by its message. */
+    private static string? DescribeProblemInside(Instance instance)
+    {
+        if (!OperatorDiagnostics.TryGetProblemInside(instance, out var problem))
+            return null;
+
+        var description = new StringBuilder();
+        var current = instance;
+        for (var depth = instance.InstancePath.Count; depth < problem!.IdPath.Count; depth++)
+        {
+            if (!current.Children.TryGetChildInstance(problem.IdPath[depth], out var child, allowCreate: false))
+                break;
+
+            if (description.Length > 0)
+                description.Append(" / ");
+
+            description.Append(child.Symbol.Name);
+            current = child;
+        }
+
+        description.Append(":\n").Append(problem.Message);
+        return description.ToString();
+    }
+
+    /** An op's own problem gets the full marker; one inside only hints that the cause is further down. */
+    private const float ProblemInsideMarkerAlpha = 0.5f;
+
+    /** Gap an input value needs beside its parameter name; below it the value moves to a second line. */
+    private const float MinLabelValueGap = 4;
+
+    /** Input names smaller than this fraction of the label size get hard to read, so they are cut instead. */
+    private const float MinInputLabelShrinkFactor = 0.8f;
+
+    /// <summary>Share of the first row's height given to the smart title line.</summary>
+    private const float SmartTitleHeightRatio = 0.4f;
+
+    /** Canvas zoom range over which the smart title fades in, after the operator name is fully readable. */
+    private const float SmartTitleFadeInStartZoom = 0.8f;
+    private const float SmartTitleFadeInEndZoom = 1f;
+
+    /// <summary>
+    /// The font's size without the user's UI scale setting, but still with the display scale. Node and section geometry
+    /// ignores that setting, so text drawn inside them must ignore it too, or labels, smart titles and inputs lose their
+    /// proportions.
+    /// </summary>
+    private static float GetGraphFontSize(ImFontPtr font)
+    {
+        return font.FontSize / UserSettings.Config.UiScaleFactor;
+    }
+
+    /** <see cref="T3Ui.UiScaleFactor"/> without the user's UI scale setting: the display and platform scale only. */
+    private static float GraphTextLayoutScale => T3Ui.UiScaleFactor / UserSettings.Config.UiScaleFactor;
+
+    /// <summary>Draws the smart title, cut with an ellipsis where it doesn't fit the node.</summary>
+    private static void DrawSmartTitle(ImDrawListPtr drawList, MagGraphItem item, string text, ImFontPtr font, float fontSize,
+                                       Vector2 pos, float maxWidth, Color color)
+    {
+        var width = item.MeasuredSmartTitle.GetWidth(font, fontSize, text, text);
+        if (width <= maxWidth)
+        {
+            drawList.AddText(font, fontSize, pos, color, text);
+            return;
+        }
+
+        var fittedWidth = item.MeasuredSmartTitle.GetFittingLength(font, fontSize, maxWidth, text, LabelCutSuffix, out var fittedLength);
+        drawList.AddText(font, fontSize, pos, color, text.AsSpan(0, fittedLength));
+        drawList.AddText(font, fontSize, pos + new Vector2(fittedWidth, 0), color, LabelCutSuffix);
+    }
+
+    private const string LabelCutSuffix = "…";
+
+    /** Radius of the circles for outputs without a row, in canvas units. */
+    private const float AdditionalOutputMarkerRadius = 2.5f;
+
+    /** Center-to-center distance of those circles, in canvas units. */
+    private const float AdditionalOutputMarkerSpacing = 9;
 
     private static Guid _hoveredForInputPickingId;
     private static float _hoverPickingProgress;

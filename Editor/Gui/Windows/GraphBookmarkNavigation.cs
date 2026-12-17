@@ -27,6 +27,7 @@ internal static class GraphBookmarkNavigation
             if (KeyActionHandling.Triggered(_saveBookmarkActions[i]))
             {
                 SaveBookmark(components, i);
+                ActionToast.Show("{Saved view bookmark " + i + "}   [" + KeyCombination.CtrlLabel + "+" + i + "] returns to it");
                 _lastInteractionFrame = ImGui.GetFrameCount();
                 break;
             }
@@ -89,7 +90,7 @@ internal static class GraphBookmarkNavigation
         var bookmark = GetBookmarkAt(index);
         if (bookmark == null)
         {
-            Log.Debug($"Bookmark {index} doesn't exist. You can create it by focusing a graph window and press Ctrl+Shift" + index);
+            Log.Debug($"Bookmark {index} doesn't exist. You can create it by focusing a graph window and press {KeyCombination.CtrlLabel}+Shift" + index);
             return;
         }
 
