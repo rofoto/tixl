@@ -4,7 +4,7 @@ namespace Lib.render.postfx;
 internal sealed class LensBlur : Instance<LensBlur>
 {
 
-    [Output(Guid = "a54cc25b-9ea2-4012-b462-16c565718cf8")]
+    [Output(Guid = "245b27f5-5a29-4ae4-b79a-a86adcad465e")]
     public readonly Slot<Texture2D> TextureOut = new();
 
     [Input(Guid = "bc1685a8-0a92-460f-85ca-7f096db965f0")]
@@ -24,5 +24,14 @@ internal sealed class LensBlur : Instance<LensBlur>
 
     [Input(Guid = "40de51d8-91dd-461d-a7be-d4096313eec2")]
     public readonly InputSlot<Vector2> NearFarRange = new();
+
+    [Input(Guid = "e8179d44-661d-4003-8a2b-9fa9fa486d90")]
+    public readonly InputSlot<float> BladeCount = new();
+
+    [Input(Guid = "f2fad5b2-73b0-4a6a-a2d0-107865278bf9")]
+    public readonly InputSlot<float> BladeAngle = new();
+
+    [Input(Guid = "e270cac6-3448-4599-9f57-061658c67721")]
+    public readonly InputSlot<float> AspectRatio = new();
 
 }

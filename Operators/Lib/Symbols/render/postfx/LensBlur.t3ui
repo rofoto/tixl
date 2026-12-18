@@ -1,7 +1,7 @@
 {
   "FormatVersion": 3,
   "Id": "b830d803-ee71-4262-a7c4-58349c4f49db"/*LensBlur*/,
-  "Description": "Bokeh-style depth-of-field lens blur. An improved DOF that supports much larger blur sizes than [DepthOfField] (linear radius stepping, higher sample cap) and adds mild highlight emphasis for bokeh-like response.\n\nIt requires the color and depth buffer of the same [RenderTarget].\n\nTips:\n- Use a [Locator] and its DistanceToCamera output for a visible focus target.\n- Increase Amount for stronger blur (works well above 30).\n- Increase MaxSamples for quality at large blur sizes.\n\nSee also: [DepthOfField], [Blur], [MotionBlur]",
+  "Description": "Bokeh-style depth-of-field lens blur. An improved DOF that supports much larger blur sizes than [DepthOfField] (linear radius stepping, higher sample cap) and adds mild highlight emphasis for bokeh-like response.\n\nIt requires the color and depth buffer of the same [RenderTarget].\n\nLens options: BladeCount shapes the bokeh (0=circular, 5-8=polygonal), BladeAngle rotates it, AspectRatio stretches it (anamorphic).\n\nTips:\n- Use a [Locator] and its DistanceToCamera output for a visible focus target.\n- Increase Amount for stronger blur (works well above 30).\n- Increase MaxSamples for quality at large blur sizes (e.g. 128-256).\n\nSee also: [DepthOfField], [Blur], [MotionBlur]",
   "SymbolTags": "1",
   "InputUis": [
     {
@@ -62,6 +62,41 @@
         "Y": -432.52582
       },
       "Description": "Depth buffer of the same [RenderTarget]."
+    },
+    {
+      "InputId": "e8179d44-661d-4003-8a2b-9fa9fa486d90"/*BladeCount*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 20.0
+      },
+      "Description": "Number of aperture blades shaping the bokeh.\n0 = circular, 5-8 = polygonal lens bokeh.",
+      "AddPadding": "True",
+      "Min": 0.0,
+      "Max": 12.0,
+      "ClampMin": true,
+      "Scale": 1.0
+    },
+    {
+      "InputId": "f2fad5b2-73b0-4a6a-a2d0-107865278bf9"/*BladeAngle*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 60.0
+      },
+      "Description": "Rotates the aperture shape in degrees.",
+      "Min": -180.0,
+      "Max": 180.0,
+      "Scale": 0.5
+    },
+    {
+      "InputId": "e270cac6-3448-4599-9f57-061658c67721"/*AspectRatio*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 100.0
+      },
+      "Description": "Stretches the bokeh horizontally. 1 = circular, <1 vertical, >1 anamorphic horizontal.",
+      "Min": 0.1,
+      "Max": 4.0,
+      "Scale": 0.01
     }
   ],
   "SymbolChildUis": [

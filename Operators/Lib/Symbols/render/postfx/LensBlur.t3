@@ -28,6 +28,18 @@
     {
       "Id": "c2e7ebf7-5056-4380-9a9f-850b350804c9"/*DepthBuffer*/,
       "DefaultValue": null
+    },
+    {
+      "Id": "e8179d44-661d-4003-8a2b-9fa9fa486d90"/*BladeCount*/,
+      "DefaultValue": 0.0
+    },
+    {
+      "Id": "f2fad5b2-73b0-4a6a-a2d0-107865278bf9"/*BladeAngle*/,
+      "DefaultValue": 0.0
+    },
+    {
+      "Id": "e270cac6-3448-4599-9f57-061658c67721"/*AspectRatio*/,
+      "DefaultValue": 1.0
     }
   ],
   "Children": [
@@ -287,6 +299,12 @@
       "SourceParentOrChildId": "af76629e-f6a9-c5f8-e7ea-c40284e58dda",
       "SourceSlotId": "c955f2a2-9823-4844-ac11-98ea07dc50aa",
       "TargetParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "TargetSlotId": "245b27f5-5a29-4ae4-b79a-a86adcad465e"
+    },
+    {
+      "SourceParentOrChildId": "af76629e-f6a9-c5f8-e7ea-c40284e58dda",
+      "SourceSlotId": "c955f2a2-9823-4844-ac11-98ea07dc50aa",
+      "TargetParentOrChildId": "00000000-0000-0000-0000-000000000000",
       "TargetSlotId": "a54cc25b-9ea2-4012-b462-16c565718cf8"
     },
     {
@@ -466,6 +484,24 @@
     {
       "SourceParentOrChildId": "21c9046c-8378-b2f0-ff75-0739be53bb6b",
       "SourceSlotId": "db1073a1-b9d8-4d52-bc5c-7ae8c0ee1ac3",
+      "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
+    },
+    {
+      "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "SourceSlotId": "e8179d44-661d-4003-8a2b-9fa9fa486d90",
+      "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
+    },
+    {
+      "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "SourceSlotId": "f2fad5b2-73b0-4a6a-a2d0-107865278bf9",
+      "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
+    },
+    {
+      "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "SourceSlotId": "e270cac6-3448-4599-9f57-061658c67721",
       "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
       "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
     },

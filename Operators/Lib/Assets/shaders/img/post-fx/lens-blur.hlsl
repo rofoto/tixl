@@ -13,13 +13,33 @@ cbuffer ParamConstants : register(b0)
     float MaxBlurSize;
     float RadiusScale;
     float MaxSamples;
+    float BladeCount;
+    float BladeAngle;
+    float AspectRatio;
 }
+
+static const float PI = 3.14159265359;
 
 float GetCoC(float depth, float focusPoint, float focusRange)
 {
     float d = max(depth, 0.0001);
     float f = max(focusPoint, 0.0001);
     return clamp((1.0 / f - 1.0 / d) * focusRange, -1.0, 1.0);
+}
+
+float2 ShapeOffset(float2 dir, float blades, float angleRad)
+{
+    float2 d = dir;
+    if (blades >= 3.0)
+    {
+        float sector = 2.0 * PI / blades;
+        float a = atan2(d.y, d.x) - angleRad;
+        // wrap to [-sector/2, sector/2]
+        a = a - sector * floor(a / sector + 0.5);
+        float rPoly = cos(sector * 0.5) / max(cos(a), 0.0001);
+        d *= rPoly;
+    }
+    return d;
 }
 
 [numthreads(16, 16, 1)]
@@ -45,12 +65,19 @@ void main(uint3 i : SV_DispatchThreadID)
     int maxSamples = (int)clamp(MaxSamples, 4, 1024);
     float stepScale = max(RadiusScale, 0.1);
     float radius = stepScale;
+    float blades = round(clamp(BladeCount, 0.0, 12.0));
+    float angleRad = BladeAngle * (PI / 180.0);
+    float aspect = max(AspectRatio, 0.01);
 
     [loop]
     for (int s = 0; s < maxSamples && radius < MaxBlurSize; s++)
     {
         float ang = (float)s * GOLDEN_ANGLE;
-        float2 tc = uv + float2(cos(ang), sin(ang)) * pixelSize * radius;
+        float2 dir = float2(cos(ang), sin(ang));
+        dir = ShapeOffset(dir, blades, angleRad);
+        dir.x *= aspect;
+
+        float2 tc = uv + dir * pixelSize * radius;
 
         if (tc.x < 0.0 || tc.x > 1.0 || tc.y < 0.0 || tc.y > 1.0)
         {
