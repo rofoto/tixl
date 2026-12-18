@@ -58,7 +58,9 @@ void main(uint3 i : SV_DispatchThreadID)
     float centerRadius = abs(centerCoc) * MaxBlurSize;
 
     float4 centerSample = ColorTexture.SampleLevel(TexSampler, uv, 0);
-    float3 color = centerSample.rgb;
+    // alpha-weighted accumulation to avoid dark fringes at transparent edges
+    float3 colorAcc = centerSample.rgb * centerSample.a;
+    float alphaAcc = centerSample.a;
     float total = 1.0;
 
     const float GOLDEN_ANGLE = 2.39996323;
@@ -85,7 +87,8 @@ void main(uint3 i : SV_DispatchThreadID)
             continue;
         }
 
-        float3 sampleColor = ColorTexture.SampleLevel(TexSampler, tc, 0).rgb;
+        float4 sCol = ColorTexture.SampleLevel(TexSampler, tc, 0);
+        float sampleAlpha = sCol.a;
         float sampleDepth = DepthTexture.SampleLevel(TexSampler, tc, 0) * Far;
         float sampleCoc = GetCoC(sampleDepth, FocusCenter, FocusRange);
         float sampleRadius = abs(sampleCoc) * MaxBlurSize;
@@ -97,17 +100,20 @@ void main(uint3 i : SV_DispatchThreadID)
         float m = smoothstep(radius - 0.75, radius + 0.75, sampleRadius);
 
         // mild highlight emphasis for bokeh-like response
-        float lum = dot(sampleColor, float3(0.2126, 0.7152, 0.0722));
+        float lum = dot(sCol.rgb, float3(0.2126, 0.7152, 0.0722));
         float highlight = 1.0 + smoothstep(0.7, 1.4, lum) * lum * 0.6;
-        float3 weighted = sampleColor * highlight;
+        float3 weightedC = sCol.rgb * sampleAlpha * highlight;
+        float weightedA = sampleAlpha;
 
-        color += lerp(color / total, weighted, m);
+        colorAcc += lerp(colorAcc / total, weightedC, m);
+        alphaAcc += lerp(alphaAcc / total, weightedA, m);
         total += 1.0;
 
         // linear step keeps large radii reachable (old shader's RadiusScale/radius stalled)
         radius += stepScale;
     }
 
-    color /= max(total, 0.0001);
-    OutputTexture[i.xy] = float4(color, centerSample.a);
+    float outA = alphaAcc / max(total, 0.0001);
+    float3 outRgb = outA > 0.00001 ? (colorAcc / max(total, 0.0001)) / outA : float3(0, 0, 0);
+    OutputTexture[i.xy] = float4(outRgb, outA);
 }
