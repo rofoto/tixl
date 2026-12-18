@@ -1,0 +1,235 @@
+{
+  "FormatVersion": 3,
+  "Id": "b830d803-ee71-4262-a7c4-58349c4f49db"/*LensBlur*/,
+  "Description": "Bokeh-style depth-of-field lens blur. An improved DOF that supports much larger blur sizes than [DepthOfField] (linear radius stepping, higher sample cap) and adds mild highlight emphasis for bokeh-like response.\n\nIt requires the color and depth buffer of the same [RenderTarget].\n\nTips:\n- Use a [Locator] and its DistanceToCamera output for a visible focus target.\n- Increase Amount for stronger blur (works well above 30).\n- Increase MaxSamples for quality at large blur sizes.\n\nSee also: [DepthOfField], [Blur], [MotionBlur]",
+  "SymbolTags": "1",
+  "InputUis": [
+    {
+      "InputId": "3655d507-96b3-4ded-9cef-886ea703ca89"/*Amount*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": -133.21191
+      },
+      "Description": "Controls the intensity of the blur radius.\n\nUnlike [DepthOfField], this supports large values for strong bokeh blur.",
+      "AddPadding": "True",
+      "Min": 0.0,
+      "Max": 200.0,
+      "Scale": 0.1
+    },
+    {
+      "InputId": "40de51d8-91dd-461d-a7be-d4096313eec2"/*NearFarRange*/,
+      "Position": {
+        "X": 206.6908,
+        "Y": -757.60004
+      },
+      "Description": "Near and far clip planes used to linearize the depth buffer. Should match the clip planes of the camera.",
+      "UseVec2Control": "Range"
+    },
+    {
+      "InputId": "493c40f0-21e6-466b-afc2-eff570229c86"/*MaxSamples*/,
+      "Position": {
+        "X": 246.16498,
+        "Y": -28.211914
+      },
+      "Description": "Controls the fidelity of the effect.\nHigher numbers create smoother results at the cost of rendering speed. For large blur sizes, increase this (e.g. 128-256).",
+      "AddPadding": "True",
+      "Min": 4,
+      "Max": 1024,
+      "ClampMin": true
+    },
+    {
+      "InputId": "97b76d02-e735-4e93-88ad-5c9b8766a63c"/*FocusDistance*/,
+      "Position": {
+        "X": 246.16498,
+        "Y": -168.21191
+      },
+      "Description": "Distance from the camera that stays sharp."
+    },
+    {
+      "InputId": "bc1685a8-0a92-460f-85ca-7f096db965f0"/*TextureBuffer*/,
+      "Relevancy": "Required",
+      "Position": {
+        "X": -153.90164,
+        "Y": -606.87604
+      },
+      "Description": "Color buffer of the rendered scene, e.g. from [RenderTarget]."
+    },
+    {
+      "InputId": "c2e7ebf7-5056-4380-9a9f-850b350804c9"/*DepthBuffer*/,
+      "Relevancy": "Required",
+      "Position": {
+        "X": 72.37915,
+        "Y": -432.52582
+      },
+      "Description": "Depth buffer of the same [RenderTarget]."
+    }
+  ],
+  "SymbolChildUis": [
+    {
+      "ChildId": "14031963-6b91-a6d5-2bd7-67e8f90ca47a",
+      "SymbolName": "Types.Gfx.Texture2d",
+      "Position": {
+        "X": 674.1571,
+        "Y": -586.2302
+      }
+    },
+    {
+      "ChildId": "21c9046c-8378-b2f0-ff75-0739be53bb6b",
+      "SymbolName": "Lib.numbers.int.basic.IntToFloat",
+      "Position": {
+        "X": 386.16498,
+        "Y": -28.211914
+      }
+    },
+    {
+      "ChildId": "221520dd-032e-15d7-5802-fd686f375815",
+      "SymbolName": "Lib.render._dx11.api.GetTextureSize",
+      "Position": {
+        "X": 92.5242,
+        "Y": -508.26868
+      }
+    },
+    {
+      "ChildId": "39067dc8-cd2c-d5eb-0168-1c3aca4cc32a",
+      "SymbolName": "Lib.render._dx11.api.CalcInt2DispatchCount",
+      "Position": {
+        "X": 749.5896,
+        "Y": -510.25537
+      }
+    },
+    {
+      "ChildId": "39194889-aae9-ed1d-5c32-f79b3eae10b5",
+      "SymbolName": "Lib.numbers.vec2.Vector2Components",
+      "Position": {
+        "X": 206.6908,
+        "Y": -722.60004
+      }
+    },
+    {
+      "ChildId": "3d6b1c3b-2299-12a7-5e00-62318be2523a",
+      "SymbolName": "Types.Gfx.ComputeShaderStage",
+      "Style": "Resizable",
+      "Size": {
+        "X": 118.20774,
+        "Y": 370.8352
+      },
+      "Position": {
+        "X": 1197.717,
+        "Y": -411.68265
+      }
+    },
+    {
+      "ChildId": "4809d9cc-be62-0da3-5fad-6f48df268901",
+      "SymbolName": "Types.Gfx.SamplerState",
+      "Position": {
+        "X": 1057.717,
+        "Y": -201.68265
+      }
+    },
+    {
+      "ChildId": "584b4aa9-bc6e-430c-8c99-6b457a69bfd2",
+      "SymbolName": "Lib.render._._ComputeDepthToLinear",
+      "Position": {
+        "X": 1180.5254,
+        "Y": -749.1831
+      }
+    },
+    {
+      "ChildId": "5964ba0f-d82f-46f6-861d-78e84c879e69",
+      "SymbolName": "Types.Values.Value",
+      "Position": {
+        "X": 386.16498,
+        "Y": -98.211914
+      }
+    },
+    {
+      "ChildId": "6c3d74cc-de6d-e357-51c3-423ffcddeaca",
+      "SymbolName": "Lib.flow.Execute",
+      "Position": {
+        "X": 1417.9734,
+        "Y": -746.55853
+      }
+    },
+    {
+      "ChildId": "6fdd5356-431a-7a3c-7970-54158567e0c6",
+      "SymbolName": "Types.Values.Value",
+      "Position": {
+        "X": 386.16498,
+        "Y": -63.211914
+      }
+    },
+    {
+      "ChildId": "7006b941-fb74-914e-81cf-b0911b2cd8f8",
+      "SymbolName": "Lib.render._dx11.api.SrvFromTexture2d",
+      "Position": {
+        "X": 1057.717,
+        "Y": -271.68265
+      }
+    },
+    {
+      "ChildId": "7d783c88-7a95-e869-5da0-c0776c5adb6d",
+      "SymbolName": "Lib.render._dx11.api.SrvFromTexture2d",
+      "Position": {
+        "X": 1057.717,
+        "Y": -306.68265
+      }
+    },
+    {
+      "ChildId": "8bd2acf5-10a6-4e35-1766-a7bbb315d7b8",
+      "SymbolName": "Lib.numbers.float.basic.Multiply",
+      "Position": {
+        "X": 386.16498,
+        "Y": -168.21191
+      }
+    },
+    {
+      "ChildId": "a08946a4-47f7-8960-031b-d3bb6db1bcce",
+      "SymbolName": "Lib.render._dx11.api.UavFromTexture2d",
+      "Position": {
+        "X": 1057.717,
+        "Y": -236.68265
+      }
+    },
+    {
+      "ChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "SymbolName": "Lib.render._dx11.api.FloatsToBuffer",
+      "Position": {
+        "X": 526.165,
+        "Y": -273.2119
+      }
+    },
+    {
+      "ChildId": "af76629e-f6a9-c5f8-e7ea-c40284e58dda",
+      "SymbolName": "Lib.render._dx11.fxsetup.ExecuteTextureUpdate",
+      "Position": {
+        "X": 1417.9734,
+        "Y": -676.55853
+      }
+    },
+    {
+      "ChildId": "be2ac2c7-1ddf-507e-5d7b-1f2b0894d995",
+      "SymbolName": "Types.Gfx.ComputeShader",
+      "Position": {
+        "X": 534.90454,
+        "Y": -449.22656
+      }
+    },
+    {
+      "ChildId": "dcab2eb6-551f-5592-d4f7-7ed90951ffb3",
+      "SymbolName": "Types.Gfx.Texture2d",
+      "Position": {
+        "X": 674.17035,
+        "Y": -643.97046
+      }
+    }
+  ],
+  "OutputUis": [
+    {
+      "OutputId": "a54cc25b-9ea2-4012-b462-16c565718cf8"/*TextureOut*/,
+      "Position": {
+        "X": 1417.9734,
+        "Y": -606.55853
+      }
+    }
+  ]
+}
