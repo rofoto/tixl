@@ -3,6 +3,10 @@
   "Id": "b830d803-ee71-4262-a7c4-58349c4f49db"/*LensBlur*/,
   "Inputs": [
     {
+      "Id": "31d8b5e0-1e01-4a54-bfaf-1e1e43ca0e75"/*FocalLength*/,
+      "DefaultValue": 50.0
+    },
+    {
       "Id": "3655d507-96b3-4ded-9cef-886ea703ca89"/*Amount*/,
       "DefaultValue": 1.0
     },
@@ -18,6 +22,10 @@
       "DefaultValue": 32
     },
     {
+      "Id": "935ce487-1a64-4ebc-8572-2df9f3812ea6"/*FStop*/,
+      "DefaultValue": 0.0
+    },
+    {
       "Id": "97b76d02-e735-4e93-88ad-5c9b8766a63c"/*FocusDistance*/,
       "DefaultValue": 5.0
     },
@@ -30,16 +38,20 @@
       "DefaultValue": null
     },
     {
+      "Id": "c7fa3791-dba5-4af7-b915-30499a6efba2"/*SensorWidth*/,
+      "DefaultValue": 36.0
+    },
+    {
+      "Id": "e270cac6-3448-4599-9f57-061658c67721"/*AspectRatio*/,
+      "DefaultValue": 1.0
+    },
+    {
       "Id": "e8179d44-661d-4003-8a2b-9fa9fa486d90"/*BladeCount*/,
       "DefaultValue": 0.0
     },
     {
       "Id": "f2fad5b2-73b0-4a6a-a2d0-107865278bf9"/*BladeAngle*/,
       "DefaultValue": 0.0
-    },
-    {
-      "Id": "e270cac6-3448-4599-9f57-061658c67721"/*AspectRatio*/,
-      "DefaultValue": 1.0
     }
   ],
   "Children": [
@@ -302,12 +314,6 @@
       "TargetSlotId": "245b27f5-5a29-4ae4-b79a-a86adcad465e"
     },
     {
-      "SourceParentOrChildId": "af76629e-f6a9-c5f8-e7ea-c40284e58dda",
-      "SourceSlotId": "c955f2a2-9823-4844-ac11-98ea07dc50aa",
-      "TargetParentOrChildId": "00000000-0000-0000-0000-000000000000",
-      "TargetSlotId": "a54cc25b-9ea2-4012-b462-16c565718cf8"
-    },
-    {
       "SourceParentOrChildId": "221520dd-032e-15d7-5802-fd686f375815",
       "SourceSlotId": "be16d5d3-4d21-4d5a-9e4c-c7b2779b6bdc",
       "TargetParentOrChildId": "14031963-6b91-a6d5-2bd7-67e8f90ca47a",
@@ -502,6 +508,24 @@
     {
       "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
       "SourceSlotId": "e270cac6-3448-4599-9f57-061658c67721",
+      "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
+    },
+    {
+      "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "SourceSlotId": "935ce487-1a64-4ebc-8572-2df9f3812ea6",
+      "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
+    },
+    {
+      "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "SourceSlotId": "31d8b5e0-1e01-4a54-bfaf-1e1e43ca0e75",
+      "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
+      "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
+    },
+    {
+      "SourceParentOrChildId": "00000000-0000-0000-0000-000000000000",
+      "SourceSlotId": "c7fa3791-dba5-4af7-b915-30499a6efba2",
       "TargetParentOrChildId": "abe0fc6e-a944-f6cc-80e8-962523853494",
       "TargetSlotId": "49556d12-4cd1-4341-b9d8-c356668d296c"
     },

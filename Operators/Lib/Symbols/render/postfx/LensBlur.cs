@@ -34,4 +34,13 @@ internal sealed class LensBlur : Instance<LensBlur>
     [Input(Guid = "e270cac6-3448-4599-9f57-061658c67721")]
     public readonly InputSlot<float> AspectRatio = new();
 
+    [Input(Guid = "935ce487-1a64-4ebc-8572-2df9f3812ea6")]
+    public readonly InputSlot<float> FStop = new();
+
+    [Input(Guid = "31d8b5e0-1e01-4a54-bfaf-1e1e43ca0e75")]
+    public readonly InputSlot<float> FocalLength = new();
+
+    [Input(Guid = "c7fa3791-dba5-4af7-b915-30499a6efba2")]
+    public readonly InputSlot<float> SensorWidth = new();
+
 }

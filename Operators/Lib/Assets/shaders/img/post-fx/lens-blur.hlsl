@@ -16,6 +16,9 @@ cbuffer ParamConstants : register(b0)
     float BladeCount;
     float BladeAngle;
     float AspectRatio;
+    float FStop;
+    float FocalLengthMm;
+    float SensorWidthMm;
 }
 
 static const float PI = 3.14159265359;
@@ -32,12 +35,11 @@ float2 ShapeOffset(float2 dir, float blades, float angleRad)
     float2 d = dir;
     if (blades >= 3.0)
     {
-        float sector = 2.0 * PI / blades;
+        float b = 2.0 * PI / blades;
         float a = atan2(d.y, d.x) - angleRad;
-        // wrap to [-sector/2, sector/2]
-        a = a - sector * floor(a / sector + 0.5);
-        float rPoly = cos(sector * 0.5) / max(cos(a), 0.0001);
-        d *= rPoly;
+        // regular n-gon aperture shape (circumscribed), gives polygonal bokeh
+        float r = cos(floor(0.5 + a / b) * b - a) / max(cos(b * 0.5), 0.0001);
+        d *= r;
     }
     return d;
 }
@@ -56,6 +58,18 @@ void main(uint3 i : SV_DispatchThreadID)
     float centerDepth = DepthTexture.SampleLevel(TexSampler, uv, 0) * Far;
     float centerCoc = GetCoC(centerDepth, FocusCenter, FocusRange);
     float centerRadius = abs(centerCoc) * MaxBlurSize;
+
+    // Physical aperture mode (photography f-stops): overrides legacy CoC when FStop > 0
+    // CoC diameter = |S2-S1|/S2 * f^2 / (N*(S1-f)), converted to pixels via sensor width.
+    if (FStop > 0.0)
+    {
+        float f = max(FocalLengthMm, 1.0) * 0.001; // mm -> m
+        float S1 = max(FocusCenter, f + 0.001);
+        float S2 = max(centerDepth, 0.001);
+        float cocM = abs(S2 - S1) / S2 * (f * f) / max(FStop * max(S1 - f, 0.0001), 0.0001);
+        float sensorM = max(SensorWidthMm, 1.0) * 0.001;
+        centerRadius = (cocM / sensorM) * (float)width * 0.5 * max(MaxBlurSize, 0.0);
+    }
 
     float4 centerSample = ColorTexture.SampleLevel(TexSampler, uv, 0);
     // alpha-weighted accumulation to avoid dark fringes at transparent edges
@@ -92,6 +106,15 @@ void main(uint3 i : SV_DispatchThreadID)
         float sampleDepth = DepthTexture.SampleLevel(TexSampler, tc, 0) * Far;
         float sampleCoc = GetCoC(sampleDepth, FocusCenter, FocusRange);
         float sampleRadius = abs(sampleCoc) * MaxBlurSize;
+        if (FStop > 0.0)
+        {
+            float f = max(FocalLengthMm, 1.0) * 0.001;
+            float S1 = max(FocusCenter, f + 0.001);
+            float S2 = max(sampleDepth, 0.001);
+            float cocM = abs(S2 - S1) / S2 * (f * f) / max(FStop * max(S1 - f, 0.0001), 0.0001);
+            float sensorM = max(SensorWidthMm, 1.0) * 0.001;
+            sampleRadius = (cocM / sensorM) * (float)width * 0.5 * max(MaxBlurSize, 0.0);
+        }
 
         // reduce background bleeding into foreground
         if (sampleDepth > centerDepth)

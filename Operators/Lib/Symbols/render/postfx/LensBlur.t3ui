@@ -5,6 +5,18 @@
   "SymbolTags": "1",
   "InputUis": [
     {
+      "InputId": "31d8b5e0-1e01-4a54-bfaf-1e1e43ca0e75"/*FocalLength*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 205.0
+      },
+      "Description": "Lens focal length in mm (used in physical f-stop mode). Typical: 24, 35, 50, 85, 135.",
+      "Min": 1.0,
+      "Max": 500.0,
+      "Scale": 0.1,
+      "ClampMin": true
+    },
+    {
       "InputId": "3655d507-96b3-4ded-9cef-886ea703ca89"/*Amount*/,
       "Position": {
         "X": 386.16498,
@@ -38,6 +50,18 @@
       "ClampMin": true
     },
     {
+      "InputId": "935ce487-1a64-4ebc-8572-2df9f3812ea6"/*FStop*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 160.0
+      },
+      "GroupTitle": "Physical Aperture",
+      "Description": "Photography f-stop (N). When > 0, blur is computed from a thin-lens CoC model: c = |S2-S1|/S2 * f^2 / (N*(S1-f)).\nLower f-stop = wider aperture = stronger blur/shallower DOF.\nCommon stops: 1.4, 2, 2.8, 4, 5.6, 8, 11, 16, 22.\n0 = legacy/manual Amount mode.",
+      "Min": 0.0,
+      "Max": 32.0,
+      "Scale": 0.01
+    },
+    {
       "InputId": "97b76d02-e735-4e93-88ad-5c9b8766a63c"/*FocusDistance*/,
       "Position": {
         "X": 246.16498,
@@ -64,28 +88,16 @@
       "Description": "Depth buffer of the same [RenderTarget]."
     },
     {
-      "InputId": "e8179d44-661d-4003-8a2b-9fa9fa486d90"/*BladeCount*/,
+      "InputId": "c7fa3791-dba5-4af7-b915-30499a6efba2"/*SensorWidth*/,
       "Position": {
         "X": 386.16498,
-        "Y": 20.0
+        "Y": 250.0
       },
-      "Description": "Number of aperture blades shaping the bokeh.\n0 = circular, 5-8 = polygonal lens bokeh.",
-      "AddPadding": "True",
-      "Min": 0.0,
-      "Max": 12.0,
-      "ClampMin": true,
-      "Scale": 1.0
-    },
-    {
-      "InputId": "f2fad5b2-73b0-4a6a-a2d0-107865278bf9"/*BladeAngle*/,
-      "Position": {
-        "X": 386.16498,
-        "Y": 60.0
-      },
-      "Description": "Rotates the aperture shape in degrees.",
-      "Min": -180.0,
-      "Max": 180.0,
-      "Scale": 0.5
+      "Description": "Sensor/film width in mm (used in physical f-stop mode). Full frame = 36, APS-C ~23.5, Micro 4/3 = 17.3.",
+      "Min": 1.0,
+      "Max": 70.0,
+      "Scale": 0.1,
+      "ClampMin": true
     },
     {
       "InputId": "e270cac6-3448-4599-9f57-061658c67721"/*AspectRatio*/,
@@ -97,6 +109,30 @@
       "Min": 0.1,
       "Max": 4.0,
       "Scale": 0.01
+    },
+    {
+      "InputId": "e8179d44-661d-4003-8a2b-9fa9fa486d90"/*BladeCount*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 20.0
+      },
+      "Description": "Number of aperture blades shaping the bokeh.\n0 = circular, 5-8 = polygonal lens bokeh.",
+      "AddPadding": "True",
+      "Min": 0.0,
+      "Max": 12.0,
+      "Scale": 1.0,
+      "ClampMin": true
+    },
+    {
+      "InputId": "f2fad5b2-73b0-4a6a-a2d0-107865278bf9"/*BladeAngle*/,
+      "Position": {
+        "X": 386.16498,
+        "Y": 60.0
+      },
+      "Description": "Rotates the aperture shape in degrees.",
+      "Min": -180.0,
+      "Max": 180.0,
+      "Scale": 0.5
     }
   ],
   "SymbolChildUis": [
@@ -260,10 +296,10 @@
   ],
   "OutputUis": [
     {
-      "OutputId": "a54cc25b-9ea2-4012-b462-16c565718cf8"/*TextureOut*/,
+      "OutputId": "245b27f5-5a29-4ae4-b79a-a86adcad465e"/*TextureOut*/,
       "Position": {
-        "X": 1417.9734,
-        "Y": -606.55853
+        "X": 1517.9734,
+        "Y": -388.6975
       }
     }
   ]
