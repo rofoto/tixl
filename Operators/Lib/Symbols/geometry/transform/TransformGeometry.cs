@@ -10,7 +10,7 @@ namespace Lib.geometry.transform;
 /// Scales, rotates and translates a Geometry, either as a whole (Object space) or each point in its own orientation
 /// (Point space: X along a curve, Z along its normal). Every attribute is transformed according to its type info:
 /// positions like points, vectors such as curve handles by rotation and scale, normals by the inverse transpose,
-/// quaternions by rotation. A float selection weights the transform per point (by default the flowing Selection, if
+/// quaternions by rotation. A scale that mirrors reverses the polygons, so they aren't inside out. A float selection weights the transform per point (by default the flowing Selection, if
 /// any); vertex, primitive and part selections apply to their points. Topology and value attributes are shared.
 /// </summary>
 [Guid("634da8e3-0772-4f5a-816b-35b492e50938")]
@@ -51,7 +51,6 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
                                                          rotationDegrees.Z * MathUtils.ToRad);
         var localTransform = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(rotation) * Matrix4x4.CreateTranslation(translation);
 
-        var pointCount = source.PointCount;
         _statusMessage = string.Empty;
         // Without a name the flowing Selection applies when there is one, so SelectGeometry -> TransformGeometry just works;
         // <All> ignores any selection
@@ -65,9 +64,43 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
             hasSelection = true;
         }
 
-        if (space == Spaces.Point)
-            _orientations.Compute(source);
+        var isObjectSpace = space == Spaces.Object;
+        if (!isObjectSpace)
+            ComputePointTransforms(source, localTransform, rotation);
 
+        WriteOutput(source, hasSelection, isObjectSpace, localTransform, rotation);
+
+        // In Point space scaling doesn't move the points, so nothing is mirrored
+        if (isObjectSpace && scale.X * scale.Y * scale.Z < 0)
+            _polygonFlip.Apply(_output, hasSelection ? CollectMirroredPolygons(source) : null);
+
+        Result.Value = _output;
+    }
+
+    /** With a soft selection, a polygon counts as mirrored when all its points are closer to their mirrored position. */
+    private bool[] CollectMirroredPolygons(Geometry source)
+    {
+        if (_isMirrored.Length != source.PrimitiveCount)
+            _isMirrored = new bool[source.PrimitiveCount];
+
+        for (var primitive = 0; primitive < source.PrimitiveCount; primitive++)
+        {
+            var isMirrored = true;
+            for (var vertex = source.PrimitiveVertexOffsets[primitive]; vertex < source.PrimitiveVertexOffsets[primitive + 1]; vertex++)
+                isMirrored &= _pointWeights[source.VertexPoints[vertex]] > 0.5f;
+
+            _isMirrored[primitive] = isMirrored;
+        }
+
+        return _isMirrored;
+    }
+
+    /** Only Point space needs a matrix per point; in Object space all points share one. */
+    private void ComputePointTransforms(Geometry source, Matrix4x4 localTransform, Quaternion rotation)
+    {
+        _orientations.Compute(source);
+
+        var pointCount = source.PointCount;
         if (_pointTransforms.Length != pointCount)
         {
             _pointTransforms = new Matrix4x4[pointCount];
@@ -76,13 +109,6 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
 
         for (var point = 0; point < pointCount; point++)
         {
-            if (space == Spaces.Object)
-            {
-                _pointTransforms[point] = localTransform;
-                _pointRotations[point] = rotation;
-                continue;
-            }
-
             // Into the point's local space, transform there, and back out
             var orientation = _orientations.Rotations[point];
             var localToWorld = Matrix4x4.CreateFromQuaternion(orientation) * Matrix4x4.CreateTranslation(source.Positions[point]);
@@ -90,13 +116,11 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
             _pointTransforms[point] = worldToLocal * localTransform * localToWorld;
             _pointRotations[point] = Quaternion.Concatenate(Quaternion.Concatenate(Quaternion.Conjugate(orientation), rotation), orientation);
         }
-
-        WriteOutput(source, hasSelection, space == Spaces.Object && !hasSelection, localTransform, rotation);
-        Result.Value = _output;
     }
 
-    private void WriteOutput(Geometry source, bool hasSelection, bool isWholeGeometry, Matrix4x4 localTransform, Quaternion rotation)
+    private void WriteOutput(Geometry source, bool hasSelection, bool isObjectSpace, Matrix4x4 localTransform, Quaternion rotation)
     {
+        var isWholeGeometry = isObjectSpace && !hasSelection;
         var pointCount = source.PointCount;
         if (_positions.Length != pointCount)
             _positions = new Vector3[pointCount];
@@ -104,7 +128,7 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
         for (var point = 0; point < pointCount; point++)
         {
             var original = source.Positions[point];
-            var transformed = Vector3.Transform(original, _pointTransforms[point]);
+            var transformed = Vector3.Transform(original, isObjectSpace ? localTransform : _pointTransforms[point]);
             _positions[point] = hasSelection ? Vector3.Lerp(original, transformed, _pointWeights[point]) : transformed;
         }
 
@@ -123,9 +147,9 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
             var transformed = attribute.TypeInfo switch
                                   {
                                       AttributeTypeInfos.Position or AttributeTypeInfos.Vector or AttributeTypeInfos.Normal
-                                          when attribute is GeometryAttribute<Vector3> vectors => TransformVectors(source, vectors, hasSelection, isWholeGeometry, localTransform),
+                                          when attribute is GeometryAttribute<Vector3> vectors => TransformVectors(source, vectors, hasSelection, isObjectSpace, localTransform),
                                       AttributeTypeInfos.Quaternion
-                                          when attribute is GeometryAttribute<Vector4> quaternions => TransformQuaternions(source, quaternions, hasSelection, isWholeGeometry, rotation),
+                                          when attribute is GeometryAttribute<Vector4> quaternions => TransformQuaternions(source, quaternions, hasSelection, isObjectSpace, rotation),
                                       _ => null,
                                   };
             _output.Attributes.Add(transformed ?? attribute);
@@ -136,19 +160,22 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
     }
 
     /// <returns>Null when the attribute's domain isn't transformed (primitive and part values under a selection or in point space).</returns>
-    private GeometryAttribute? TransformVectors(Geometry source, GeometryAttribute<Vector3> attribute, bool hasSelection, bool isWholeGeometry,
+    private GeometryAttribute? TransformVectors(Geometry source, GeometryAttribute<Vector3> attribute, bool hasSelection, bool isObjectSpace,
                                                Matrix4x4 localTransform)
     {
         var isPerPoint = attribute.Domain is AttributeDomain.Point or AttributeDomain.Vertex;
-        if (!isPerPoint && !isWholeGeometry)
+        if (!isPerPoint && (hasSelection || !isObjectSpace))
             return null;
 
         var target = GetOwnedAttribute<Vector3>(attribute);
+        var isNormal = attribute.TypeInfo == AttributeTypeInfos.Normal;
+        var sharedMatrix = isNormal ? GetNormalMatrix(localTransform) : localTransform;
+        var pointMatrices = isNormal && !isObjectSpace ? ComputePointNormalMatrices() : _pointTransforms;
         var values = attribute.Values;
         for (var i = 0; i < values.Length; i++)
         {
             var point = PointOf(source, attribute.Domain, i);
-            var matrix = isPerPoint ? _pointTransforms[point] : localTransform;
+            ref readonly var matrix = ref isObjectSpace ? ref sharedMatrix : ref pointMatrices[point];
             var transformed = TransformByTypeInfo(values[i], matrix, attribute.TypeInfo);
             target.Values[i] = hasSelection && isPerPoint ? BlendByTypeInfo(values[i], transformed, _pointWeights[point], attribute.TypeInfo) : transformed;
         }
@@ -156,11 +183,11 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
         return target;
     }
 
-    private GeometryAttribute? TransformQuaternions(Geometry source, GeometryAttribute<Vector4> attribute, bool hasSelection, bool isWholeGeometry,
+    private GeometryAttribute? TransformQuaternions(Geometry source, GeometryAttribute<Vector4> attribute, bool hasSelection, bool isObjectSpace,
                                                    Quaternion rotation)
     {
         var isPerPoint = attribute.Domain is AttributeDomain.Point or AttributeDomain.Vertex;
-        if (!isPerPoint && !isWholeGeometry)
+        if (!isPerPoint && (hasSelection || !isObjectSpace))
             return null;
 
         var target = GetOwnedAttribute<Vector4>(attribute);
@@ -169,7 +196,7 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
         {
             var point = PointOf(source, attribute.Domain, i);
             var original = new Quaternion(values[i].X, values[i].Y, values[i].Z, values[i].W);
-            var transformed = Quaternion.Concatenate(original, isPerPoint ? _pointRotations[point] : rotation);
+            var transformed = Quaternion.Concatenate(original, isObjectSpace ? rotation : _pointRotations[point]);
             if (hasSelection && isPerPoint)
                 transformed = Quaternion.Slerp(original, transformed, _pointWeights[point]);
 
@@ -179,18 +206,33 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
         return target;
     }
 
-    private static Vector3 TransformByTypeInfo(Vector3 value, Matrix4x4 matrix, AttributeTypeInfos typeInfo)
+    /** Inverted per point rather than per vertex, because the vertices around a point share its matrix. */
+    private Matrix4x4[] ComputePointNormalMatrices()
+    {
+        if (_pointNormalMatrices.Length != _pointTransforms.Length)
+            _pointNormalMatrices = new Matrix4x4[_pointTransforms.Length];
+
+        for (var point = 0; point < _pointTransforms.Length; point++)
+            _pointNormalMatrices[point] = GetNormalMatrix(_pointTransforms[point]);
+
+        return _pointNormalMatrices;
+    }
+
+    /** The inverse transpose keeps normals perpendicular under non-uniform scale. Zero without an inverse, which leaves them unchanged. */
+    private static Matrix4x4 GetNormalMatrix(in Matrix4x4 transform)
+    {
+        return Matrix4x4.Invert(transform, out var inverse) ? Matrix4x4.Transpose(inverse) : default;
+    }
+
+    /// <param name="matrix">For normals the one from <see cref="GetNormalMatrix"/>.</param>
+    private static Vector3 TransformByTypeInfo(Vector3 value, in Matrix4x4 matrix, AttributeTypeInfos typeInfo)
     {
         switch (typeInfo)
         {
             case AttributeTypeInfos.Position:
                 return Vector3.Transform(value, matrix);
             case AttributeTypeInfos.Normal:
-                // Normals stay perpendicular under non-uniform scale with the inverse transpose
-                if (!Matrix4x4.Invert(matrix, out var inverse))
-                    return value;
-
-                var normal = Vector3.TransformNormal(value, Matrix4x4.Transpose(inverse));
+                var normal = Vector3.TransformNormal(value, matrix);
                 return normal.LengthSquared() > 1e-20f ? Vector3.Normalize(normal) : value;
             default:
                 return Vector3.TransformNormal(value, matrix);
@@ -262,7 +304,7 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
     }
 
     #region ICustomDropdownHolder - the float attributes of the last input as selections
-    string ICustomDropdownHolder.GetValueForInput(Guid inputId) => GeometryAttributeChoices.GetSelectionDisplayValue(Selection.Value, _lastSource);
+    string ICustomDropdownHolder.GetValueForInput(Guid inputId) => GeometryAttributeChoices.GetSelectionDisplayValue(Selection.GetCurrentValue(), _lastSource);
 
     IEnumerable<string> ICustomDropdownHolder.GetOptionsForInput(Guid inputId) => GeometryAttributeChoices.GetSelectionOptions(_lastSource);
 
@@ -276,9 +318,12 @@ internal sealed class TransformGeometry : Instance<TransformGeometry>, ITransfor
     private Geometry? _lastSource;
     private readonly Geometry _output = new();
     private readonly GeometryPointOrientations _orientations = new();
+    private readonly GeometryPolygonFlip _polygonFlip = new();
+    private bool[] _isMirrored = [];
     private readonly List<GeometryAttribute> _ownedAttributes = [];
     private Vector3[] _positions = [];
     private Matrix4x4[] _pointTransforms = [];
+    private Matrix4x4[] _pointNormalMatrices = [];
     private Quaternion[] _pointRotations = [];
     private float[] _pointWeights = [];
     private PrimitivePart[] _parts = [];

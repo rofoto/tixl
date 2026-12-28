@@ -51,9 +51,9 @@ internal sealed class GeometryToMesh : Instance<GeometryToMesh>, IStatusProvider
         var triangles = _compiler.Triangles;
         var hasSelection = _compiler.HasSelection;
 
-        if (FillCurves.GetValue(context) && HasClosedCurves(geometry))
+        if (FillCurves.GetValue(context) && CurveSolidBuilder.HasClosedCurves(geometry))
         {
-            _fillBuilder.FillFlat(geometry, FillTolerance, weight: 0, WindingRule.NonZero, keepCurves: false, _filled, skipPartsWithPolygons: true);
+            _fillBuilder.FillFlat(geometry, FillTolerance, weight: 0, WindingRule.NonZero, _filled, skipPartsWithPolygons: true);
             _fillCompiler.Compile(_filled, relativeToPartPivots: false, selectionName, missingSelection);
             hasSelection |= _fillCompiler.HasSelection;
             Append(_compiler, _fillCompiler);
@@ -88,17 +88,6 @@ internal sealed class GeometryToMesh : Instance<GeometryToMesh>, IStatusProvider
         _data.VertexBuffer = _vertexBufferWithViews!;
         _data.IndicesBuffer = _indexBufferWithViews!;
         Buffers.Value = _data;
-    }
-
-    private static bool HasClosedCurves(Geometry geometry)
-    {
-        for (var primitive = 0; primitive < geometry.PrimitiveCount; primitive++)
-        {
-            if (geometry.PrimitiveKind[primitive] == PrimitiveKinds.Curve && geometry.PrimitiveClosed[primitive])
-                return true;
-        }
-
-        return false;
     }
 
     /** The polygons' mesh followed by the filled curves, with the fill's indices shifted behind the polygons' vertices. */
@@ -220,7 +209,7 @@ internal sealed class GeometryToMesh : Instance<GeometryToMesh>, IStatusProvider
     public string GetStatusMessage() => _statusMessage;
 
     #region ICustomDropdownHolder - selection choices from the last input
-    string ICustomDropdownHolder.GetValueForInput(Guid inputId) => GeometryAttributeChoices.GetSelectionDisplayValue(Selection.Value, _lastSource);
+    string ICustomDropdownHolder.GetValueForInput(Guid inputId) => GeometryAttributeChoices.GetSelectionDisplayValue(Selection.GetCurrentValue(), _lastSource);
 
     IEnumerable<string> ICustomDropdownHolder.GetOptionsForInput(Guid inputId) => GeometryAttributeChoices.GetSelectionOptions(_lastSource);
 
@@ -238,7 +227,7 @@ internal sealed class GeometryToMesh : Instance<GeometryToMesh>, IStatusProvider
     /** Flattening tolerance of the built-in fill; [FillCurves] exposes it for finer control. */
     private const float FillTolerance = 0.002f;
 
-    private readonly CurveSolidBuilder _fillBuilder = new();
+    private readonly CurveSolidBuilder _fillBuilder = new() { CarryVertexAttributes = true };
     private readonly GeometryMeshCompiler _fillCompiler = new();
     private readonly Geometry _filled = new();
     private PbrVertex[] _mergedVertices = [];

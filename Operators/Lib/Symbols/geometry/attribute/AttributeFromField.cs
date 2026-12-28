@@ -32,7 +32,7 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
     {
         var source = Geometry.GetValue(context);
         var domain = ToAttributeDomain((Domains)Domain.GetValue(context).Clamp(0, 3));
-        var name = Name.GetValue(context);
+        var name = SetAttribute.GetValue(context);
         var field = Field.GetValue(context);
         var selectionName = GeometryAttributeChoices.ToSelectionValue(Selection.GetValue(context) ?? string.Empty);
         _statusMessage = string.Empty;
@@ -47,7 +47,7 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
 
         if (string.IsNullOrWhiteSpace(name))
         {
-            _statusMessage = "Set a Name for the attribute.";
+            _statusMessage = "Set SetAttribute to the attribute to write.";
             Result.Value = source;
             return;
         }
@@ -87,7 +87,7 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
             _output.Attributes.Add(attribute);
         }
 
-        var hasSelection = CollectWeights(source, domain, selectionName, count);
+        var hasSelection = CollectWeights(source, domain, name, selectionName, count);
         if (_target == null || _target.Domain != domain || !string.Equals(_target.Name, name, StringComparison.Ordinal))
             _target = new GeometryAttribute<float>(name, domain, count);
         else
@@ -107,13 +107,17 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
     }
 
     /// <returns>False when every element gets the sampled value.</returns>
-    private bool CollectWeights(Geometry source, AttributeDomain domain, string? selectionName, int count)
+    private bool CollectWeights(Geometry source, AttributeDomain domain, string name, string? selectionName, int count)
     {
         if (GeometryAttributeChoices.IsAll(selectionName))
             return false;
 
-        // Without a name the flowing Selection applies when there is one, as in TransformGeometry
+        // Without a name the flowing Selection applies when there is one, as in TransformGeometry. A new Selection
+        // replaces the old one instead of being limited by it.
         var isNamed = !string.IsNullOrWhiteSpace(selectionName);
+        if (!isNamed && GeometryAttributeChoices.WritesSelection(name))
+            return false;
+
         if (GeometryElements.TryGetWeights(source, domain, isNamed ? selectionName! : GeometryAttributeNames.Selection, _weights, _pointWeights))
             return true;
 
@@ -147,16 +151,19 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
     string ICustomDropdownHolder.GetValueForInput(Guid inputId)
     {
         return inputId == Selection.Input.InputDefinition.Id
-                   ? GeometryAttributeChoices.GetSelectionDisplayValue(Selection.Value, _lastSource)
-                   : Name.Value;
+                   ? GeometryAttributeChoices.GetSelectionDisplayValue(Selection.GetCurrentValue(), GetAutoSelectionSource())
+                   : SetAttribute.GetCurrentValue();
     }
 
     IEnumerable<string> ICustomDropdownHolder.GetOptionsForInput(Guid inputId)
     {
         return inputId == Selection.Input.InputDefinition.Id
-                   ? GeometryAttributeChoices.GetSelectionOptions(_lastSource)
+                   ? GeometryAttributeChoices.GetSelectionOptions(_lastSource, GetAutoSelectionSource())
                    : GeometryAttributeChoices.GetAttributeNames(_lastSource, _lastDomain, floatsOnly: true);
     }
+
+    /** Null when an empty Selection input means everything, so the dropdown doesn't promise a selection. */
+    private Geometry? GetAutoSelectionSource() => GeometryAttributeChoices.WritesSelection(SetAttribute.GetCurrentValue()) ? null : _lastSource;
 
     void ICustomDropdownHolder.HandleResultForInput(Guid inputId, string? selected, bool isAListItem)
     {
@@ -165,8 +172,8 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
 
         if (inputId == Selection.Input.InputDefinition.Id)
             Selection.SetTypedInputValue(GeometryAttributeChoices.ToSelectionValue(selected));
-        else if (inputId == Name.Input.InputDefinition.Id)
-            Name.SetTypedInputValue(selected);
+        else if (inputId == SetAttribute.Input.InputDefinition.Id)
+            SetAttribute.SetTypedInputValue(selected);
     }
     #endregion
 
@@ -185,7 +192,7 @@ internal sealed class AttributeFromField : Instance<AttributeFromField>, IStatus
     public readonly InputSlot<int> Domain = new();
 
     [Input(Guid = "bfcb2463-3683-4404-a68f-d1ef258f081f")]
-    public readonly InputSlot<string> Name = new();
+    public readonly InputSlot<string> SetAttribute = new();
 
     [Input(Guid = "51736f5a-a348-4550-8985-c60e61a15253")]
     public readonly InputSlot<ScalarField> Field = new();

@@ -1,40 +1,92 @@
 {
   "FormatVersion": 3,
-  "Id": "55b64ede-9730-457c-8d3c-981a9fe6120e"/*SelectGeometry*/,
-  "Description": "Selects elements of a geometry by index pattern or a C# snippet and writes the result as a float attribute.\n\nThe selection is a named attribute (default `Selection`) with a weight from 0 to 1 on the chosen domain: points, vertices, primitives or parts. It flows with the geometry, so downstream ops such as [TransformGeometry] act on it by name. An existing selection of the same name can be extended, reduced or intersected.\n\nTips\n- After [SubdivideCurves], points are numbered along each curve, so Every 2 selects every second point of an outline.\n- In Custom mode a snippet can return a bool, e.g. `return p.Y > A;`, or a float weight for soft selections.",
+  "Id": "617dcaf4-4925-4ffe-acb2-c4438ec2453f"/*SelectGeometry*/,
+  "Description": "Selects points, vertices, primitives or parts of a geometry by their index: a range, a percentage or a text pattern. Scatter makes any of them random.\n\nThe selection is a float attribute (default `Selection`) that flows with the geometry, so downstream operators such as [TransformGeometry] or [ExtrudeFaces] affect only what is selected.\n\nAKA: select geometry, select every nth, random selection, group range, index pattern\n\nTips\n- After [SubdivideCurves], points are numbered along each curve, so Count -1 with Step 2 selects every second point of an outline.\n- Set Scatter to 1 and animate Percentage to select more and more random elements; those already selected stay selected.\n- To select some of the faces that [ExtrudeFaces] moved, set Domain to Primitives and Combine to Within.\n- Use [SelectGeoByVolume] to select by position, and [SetAttribute] to select with code.",
   "SmartTitle": {
-    "Template": "Set @{6355884b-d2a9-4892-9698-944c8ab3a0de} / Domain {427919c7-6b02-4009-a9cc-938986ad1053}"
+    "Template": "on {5964c39f-4906-452a-be71-f2e0d89419cb}"
   },
   "InputUis": [
     {
-      "InputId": "10342312-f3b9-4a53-9413-ab358860eed4"/*Geometry*/,
-      "Relevancy": "Required",
+      "InputId": "0901bf24-0f24-4c9b-b0e3-987a1b1fd76d"/*SetAttribute*/,
       "Position": {
         "X": 0.0,
-        "Y": 0.0
-      }
+        "Y": 540.0
+      },
+      "Description": "Name of the float attribute to write. Selection inputs of downstream operators use `Selection` by default.",
+      "Usage": "Default"
     },
     {
-      "InputId": "2f24c52a-0a48-4c4e-a359-0b6012016270"/*Code*/,
+      "InputId": "30a62f8e-9b0b-4e1c-a4da-8063d8ec78bd"/*Pattern*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 315.0
+      },
+      "GroupTitle": "Pattern",
+      "Description": "For Pattern: indices and ranges separated by spaces, written like in Houdini's groups.\n\n`3 7 10-20`: single indices and a range, both ends included\n`0-100:2`: every second index\n`0-100:2,5`: the first 2 of every 5\n`*`: everything, also with steps as in `*:3`\n`!0-10`: everything except the range\n`0-100 ^10-20`: removes a range from what comes before\n`0-100:2 &0-100:3`: only what is in both",
+      "Usage": "Default"
+    },
+    {
+      "InputId": "3519e568-f75a-4432-a9a4-6e6a85a31b7c"/*Seed*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 405.0
+      },
+      "Description": "Changes which elements Scatter picks."
+    },
+    {
+      "InputId": "372240ef-b7ed-4639-acd1-6a189fc2be56"/*Scatter*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 360.0
+      },
+      "GroupTitle": "Random",
+      "Description": "Shuffles the order of the elements before the mode picks from it. At 1 the selection is random, below that the picked elements stay closer to their original place. The number of selected elements stays the same.",
+      "Min": 0.0,
+      "Max": 1.0,
+      "ClampMin": true,
+      "ClampMax": true
+    },
+    {
+      "InputId": "382e6369-2a13-4b4a-a2d8-64c5abac9979"/*Combine*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 450.0
+      },
+      "GroupTitle": "Result",
+      "Description": "How the new selection combines with an existing one of the same name: Replace, Add (maximum), Remove or Intersect (minimum). Within picks only from the elements that are already selected, so with Percentage 0.5 exactly half of them stay selected; without a selection it picks from all. An existing selection on another domain is converted."
+    },
+    {
+      "InputId": "455386a1-8a7b-4974-a37a-67a35d807c6a"/*Invert*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 495.0
+      },
+      "Description": "Selects everything else instead."
+    },
+    {
+      "InputId": "486839e5-e4ce-4f6b-8b16-f133570c74ff"/*Step*/,
       "Position": {
         "X": 0.0,
         "Y": 225.0
       },
-      "GroupTitle": "Custom",
-      "Description": "Body of a C# method that returns a bool (selected or not) or a float weight from 0 to 1. In scope: index i, element count, position p (a primitive's center, a part's pivot) and the parameters Center, A and B. System.MathF is imported, e.g. `return p.Y > A;`. Attributes of the input geometry are read as @Name, e.g. `@Normal.Y` or `@Selection` after an upstream [SelectGeometry]; the Table tab of the input lists them. Attributes of other domains are converted: a primitive averages its vertices or points, a vertex takes its point or primitive, a point averages the vertices around it; ints take the first value, and averaged normals need Normalize(). @P is the position.",
-      "Usage": "Code",
-      "CodeLanguage": "CSharp"
+      "Description": "For Range: 2 selects every second element, 3 every third.",
+      "Min": 1,
+      "Max": 10,
+      "ClampMin": true
     },
     {
-      "InputId": "3adc4760-5ba6-46ec-b8c1-2ad4ec3d25cc"/*Center*/,
+      "InputId": "4cde5a39-5af7-403a-977e-9114cde30182"/*Count*/,
       "Position": {
         "X": 0.0,
-        "Y": 390.0
+        "Y": 180.0
       },
-      "Description": "A point for the Custom snippet, movable with the transform gizmo, e.g. `return (p - Center).Length() < A;` selects a sphere around it."
+      "Description": "For Range: how many elements to select. -1 selects everything from Start to the end.",
+      "Min": -1,
+      "Max": 20,
+      "ClampMin": true
     },
     {
-      "InputId": "427919c7-6b02-4009-a9cc-938986ad1053"/*Domain*/,
+      "InputId": "5964c39f-4906-452a-be71-f2e0d89419cb"/*Domain*/,
       "Position": {
         "X": 0.0,
         "Y": 45.0
@@ -43,116 +95,50 @@
       "DisplayAs": "SegmentedSwitch"
     },
     {
-      "InputId": "4dba7742-653a-4ad5-9e21-0ea557865bcd"/*Offset*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 180.0
-      },
-      "Description": "Index of the first selected element in the pattern.",
-      "Min": 0,
-      "Max": 10
-    },
-    {
-      "InputId": "53192fa7-eeec-462f-9ed8-c56d90d4fd82"/*GainAndBias*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 540.0
-      },
-      "Description": "Applies gain (X) and bias (Y) to the weights, after Clamp Result. 0.5 leaves them unchanged; weights outside 0..1 pass through.",
-      "Min": 0.0,
-      "Max": 1.0,
-      "ClampMin": true,
-      "ClampMax": true,
-      "Format": "{0:0.000}",
-      "UseVec2Control": "GainAndBias"
-    },
-    {
-      "InputId": "6355884b-d2a9-4892-9698-944c8ab3a0de"/*Name*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 450.0
-      },
-      "Description": "Name of the float attribute to write. Downstream ops pick their selection by this name.",
-      "Usage": "Default"
-    },
-    {
-      "InputId": "738d7eae-2dfa-4c56-a85d-a25c00143f6e"/*B*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 315.0
-      },
-      "Description": "Free parameter for the Custom snippet."
-    },
-    {
-      "InputId": "7b777d3d-1bec-4297-94c3-f7450a162aeb"/*Every*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 135.0
-      },
-      "GroupTitle": "Pattern",
-      "Description": "Selects every Nth element: 2 selects every second one.",
-      "Min": 1,
-      "Max": 10,
-      "ClampMin": true
-    },
-    {
-      "InputId": "7bac9932-a892-4d15-909d-ded6f6c90564"/*Count*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 0.0
-      },
-      "Description": "How many elements the pattern selects, starting at Offset and wrapping past the end; animate Offset to move them. 0 selects every match.",
-      "Min": 0,
-      "Max": 20
-    },
-    {
-      "InputId": "952ea8f6-51f4-46b8-94af-83dda89159b0"/*Invert*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 405.0
-      },
-      "Description": "Selects what the pattern or snippet doesn't."
-    },
-    {
-      "InputId": "959c2660-ea9c-4c3a-8f00-d4b571d777a6"/*A*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 270.0
-      },
-      "Description": "Free parameter for the Custom snippet."
-    },
-    {
-      "InputId": "b481e8e6-3730-4253-88ee-c04ea20184bd"/*ClampResult*/,
-      "Position": {
-        "X": 0.0,
-        "Y": 465.0
-      },
-      "GroupTitle": "Result",
-      "Description": "Saturates the weights to 0..1 before Gain And Bias. Off lets a Custom snippet write weights outside that range."
-    },
-    {
-      "InputId": "d82c7cd6-f36b-4ca9-97a7-db120670e5c1"/*Mode*/,
+      "InputId": "755523ef-459b-4c15-88cf-4a7a8fa16790"/*Mode*/,
       "Position": {
         "X": 0.0,
         "Y": 90.0
       },
-      "Description": "IndexPattern selects every Nth element from Offset, optionally only Count of them. Custom runs the C# snippet in Code for each element.",
+      "Description": "Range selects Count elements from Start. Percentage selects a share of all elements from Start. Pattern selects the indices listed as text.",
       "DisplayAs": "SegmentedSwitch"
     },
     {
-      "InputId": "ec982690-0ef4-4b25-83d8-ddddb2c2d24e"/*Combine*/,
+      "InputId": "a575d7ef-57fc-4179-a6a4-aae7c1a0eb81"/*Geometry*/,
+      "Relevancy": "Required",
       "Position": {
         "X": 0.0,
-        "Y": 360.0
+        "Y": 0.0
+      }
+    },
+    {
+      "InputId": "b06a1d4b-3ab3-485f-a2e9-51af35f1d3e4"/*Start*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 135.0
       },
-      "Description": "How the new selection combines with an existing one of the same name: Replace, Add (maximum), Remove or Intersect (minimum).",
-      "AddPadding": "True"
+      "GroupTitle": "Range and Percentage",
+      "Description": "Index of the first selected element. Negative values count from the end. The selection wraps past the last element, so you can animate Start to move it around.",
+      "Min": 0,
+      "Max": 20
+    },
+    {
+      "InputId": "b89c27ba-8ed9-483f-9bb9-c90878a414ea"/*Percentage*/,
+      "Position": {
+        "X": 0.0,
+        "Y": 270.0
+      },
+      "Description": "For Percentage: the share of all elements to select. 1 selects everything.",
+      "Min": 0.0,
+      "Max": 1.0,
+      "ClampMin": true,
+      "ClampMax": true
     }
   ],
   "SymbolChildUis": [],
   "OutputUis": [
     {
-      "OutputId": "aa5016f3-1c6a-4978-a56d-3567c65c9610"/*Result*/,
+      "OutputId": "96253452-f00b-460c-9573-899675d5c2cc"/*Result*/,
       "Position": {
         "X": 300.0,
         "Y": 0.0

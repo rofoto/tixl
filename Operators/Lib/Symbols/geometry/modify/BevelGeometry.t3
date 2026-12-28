@@ -15,6 +15,10 @@
       "DefaultValue": null
     },
     {
+      "Id": "592826b4-24db-43dc-b829-08b77a4f81f2"/*SetBevel*/,
+      "DefaultValue": ""
+    },
+    {
       "Id": "5c23fb6d-c4c7-4256-a2d4-3ddd76aed6e4"/*Method*/,
       "DefaultValue": 0
     },
@@ -27,12 +31,20 @@
       "DefaultValue": true
     },
     {
+      "Id": "a4d17e36-5b82-4f0c-9c61-3e8f2d7b5a90"/*BevelCorners*/,
+      "DefaultValue": false
+    },
+    {
       "Id": "c86a32c2-feeb-4c05-b2c0-cf54076247bb"/*FlatShading*/,
       "DefaultValue": true
     },
     {
       "Id": "ce40061f-b853-41be-bbef-0db172bbad7f"/*Width*/,
       "DefaultValue": 0.1
+    },
+    {
+      "Id": "e27b5d90-6f3a-4c18-a5d4-91b8c06e2f73"/*Selection*/,
+      "DefaultValue": ""
     },
     {
       "Id": "e9085eac-dc15-4ecf-862d-869e66981418"/*Segments*/,

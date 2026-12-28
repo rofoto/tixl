@@ -6,6 +6,7 @@ using System.Threading;
 using CDT;
 using LibTessDotNet;
 using T3.Core.DataTypes;
+using T3.Core.Utils;
 
 namespace Lib.Utils;
 
@@ -17,7 +18,7 @@ namespace Lib.Utils;
 /// nesting parity), inset by the bevel for the caps, tessellated with the fill
 /// rule, and connected by profile rings for bevel and wall faces.
 /// Caps can alternatively be triangulated with a constrained Delaunay triangulation
-/// for better-shaped triangles.
+/// for better-shaped triangles, or stay one polygon per outline.
 /// </summary>
 internal sealed class CurveSolidBuilder
 {
@@ -26,8 +27,9 @@ internal sealed class CurveSolidBuilder
     /// Leaves parts that already have polygons alone, e.g. extruded text whose curves were kept: filling them again would
     /// duplicate its front cap.
     /// </param>
-    public void FillFlat(Geometry curves, float tolerance, float weight, WindingRule windingRule, bool keepCurves, Geometry target,
-                         bool skipPartsWithPolygons = false, float inset = 0, bool constrainedDelaunay = false)
+    public void FillFlat(Geometry curves, float tolerance, float weight, WindingRule windingRule, Geometry target,
+                         bool skipPartsWithPolygons = false, float inset = 0, bool constrainedDelaunay = false,
+                         string insetAttribute = GeometryAttributeNames.IsInset)
     {
         Begin();
         var parts = curves.Parts;
@@ -44,11 +46,22 @@ internal sealed class CurveSolidBuilder
                 continue;
 
             BuildPart(curves, curveViews, primitiveStart, primitiveEnd, tolerance, depth: 0, bevel: 0, bevelSegments: 1, weight,
-                      flatShading: false, smoothAngle: 40, front: true, back: false, sides: false, windingRule, keepCurves, pivot, id, seed, inset,
+                      flatShading: false, smoothAngle: 40, front: true, back: false, sides: false, windingRule, partIndex, pivot, id, seed, inset,
                       constrainedDelaunay);
         }
 
-        Finish(target, curves);
+        Finish(target, curves, insetAttribute: insetAttribute);
+    }
+
+    public static bool HasClosedCurves(Geometry geometry)
+    {
+        for (var primitive = 0; primitive < geometry.PrimitiveCount; primitive++)
+        {
+            if (geometry.PrimitiveKind[primitive] == PrimitiveKinds.Curve && geometry.PrimitiveClosed[primitive])
+                return true;
+        }
+
+        return false;
     }
 
     private static bool HasPolygons(Geometry geometry, int primitiveStart, int primitiveEnd)
@@ -69,6 +82,27 @@ internal sealed class CurveSolidBuilder
     /// their points. Not combined with a bevel.
     /// </summary>
     public float Lattice { get; set; }
+
+    /// <summary>
+    /// Keeps every cap as one polygon per outline instead of triangles. Holes are spliced into their outline through
+    /// zero-width slits, whose edges get the IsBridge attribute.
+    /// </summary>
+    public bool UsePolygonCaps { get; set; }
+
+    /// <summary>Number of rings the walls are split into along the depth, not counting the bevels.</summary>
+    public int WallSegments { get; set; } = 1;
+
+    /// <summary>Distribution of the <see cref="WallSegments"/> from the curves outwards; 0.5/0.5 is even.</summary>
+    public Vector2 WallGainAndBias { get; set; } = new(0.5f, 0.5f);
+
+    /// <summary>Builds each part at the average height of its curves instead of Z 0.</summary>
+    public bool KeepHeight { get; set; }
+
+    /// <summary>Also interpolates the vertex attributes of the curves, e.g. their Color, or the TexCoord of slices.</summary>
+    public bool CarryVertexAttributes { get; set; }
+
+    /// <summary>Per output part: the index of its source part, 0 if the source has no parts.</summary>
+    public List<int> PartSources { get; } = [];
 
     /// <summary>Why the last build ignored <see cref="Lattice"/>, or null.</summary>
     public string? LatticeIssue { get; private set; }
@@ -95,56 +129,41 @@ internal sealed class CurveSolidBuilder
         _isSide.Clear();
         _isInset.Clear();
         _parts.Clear();
-        _kinds.Clear();
-        _closed.Clear();
-        _curvePointHandles.Clear();
+        PartSources.Clear();
         _ringZeroSeed.Clear();
         _innerLoops.Clear();
         _innerAlignedIds.Clear();
         _innerLoopSources.Clear();
         _collapsedStrips.Clear();
+        _bridgeEdges.Clear();
         _capBoundaryIsInset = false;
     }
 
-    public void Finish(Geometry target, Geometry source)
+    /// <param name="sideAttribute">Name for a primitive attribute that is 1 on walls and bevels, or empty. Names may be the same.</param>
+    /// <param name="insetAttribute">Name for a primitive attribute that is 1 on the ring of an inset, or empty.</param>
+    /// <param name="capAttribute">Name for a primitive attribute that is 1 on the caps of one side, or empty.</param>
+    /// <param name="markBackCaps">Marks the back caps instead of the front ones.</param>
+    public void Finish(Geometry target, Geometry source, string sideAttribute = GeometryAttributeNames.IsSide,
+                       string insetAttribute = GeometryAttributeNames.IsInset, string capAttribute = "", bool markBackCaps = false)
     {
         RemoveUnusedPoints();
         var pointCount = _positions.Count;
         var primitiveCount = _faceOffsets.Count - 1;
         var vertexCount = _corners.Count;
-        PadPolygonKinds(primitiveCount);
 
         target.Resize(pointCount, primitiveCount, vertexCount);
         _positions.CopyTo(target.Positions);
         _corners.CopyTo(target.VertexPoints);
         _faceOffsets.CopyTo(target.PrimitiveVertexOffsets);
-        _kinds.CopyTo(target.PrimitiveKind);
-        _closed.CopyTo(target.PrimitiveClosed);
+        target.SetAllPrimitiveKinds(PrimitiveKinds.Polygon);
         target.Parts = _parts.ToArray();
         target.Attributes.Clear();
 
         var normals = target.Attributes.GetOrCreate<Vector3>(GeometryAttributeNames.Normal, AttributeDomain.Vertex, vertexCount);
         _normals.CopyTo(normals.Values);
-        var isSide = target.Attributes.GetOrCreate<float>(GeometryAttributeNames.IsSide, AttributeDomain.Primitive, primitiveCount);
-        _isSide.CopyTo(isSide.Values);
-        var isInset = target.Attributes.GetOrCreate<float>(GeometryAttributeNames.IsInset, AttributeDomain.Primitive, primitiveCount);
-        _isInset.CopyTo(isInset.Values);
-
-        if (_curvePointHandles.Count > 0)
-        {
-            var handlesIn = target.Attributes.GetOrCreate<Vector3>(GeometryAttributeNames.HandleIn, AttributeDomain.Point, pointCount).Values;
-            var handlesOut = target.Attributes.GetOrCreate<Vector3>(GeometryAttributeNames.HandleOut, AttributeDomain.Point, pointCount).Values;
-            Array.Clear(handlesIn);
-            Array.Clear(handlesOut);
-            foreach (var (point, handleIn, handleOut) in _curvePointHandles)
-            {
-                handlesIn[point] = handleIn;
-                handlesOut[point] = handleOut;
-            }
-        }
 
         if (_carriesAttributes && _pointSources.Count == pointCount && _primitiveSources.Count == primitiveCount)
-            CarryAttributes(source, target);
+            CarryAttributes(source, target, sideAttribute, insetAttribute, capAttribute);
 
         // Part attributes of the source (glyph indices etc.) apply 1:1 to the output parts and are shared as they are
         for (var index = 0; index < source.Attributes.Count; index++)
@@ -154,7 +173,43 @@ internal sealed class CurveSolidBuilder
                 target.Attributes.Add(attribute);
         }
 
+        GeometryFaceMarks.Add(target, sideAttribute, CollectionsMarshal.AsSpan(_isSide));
+        GeometryFaceMarks.Add(target, insetAttribute, CollectionsMarshal.AsSpan(_isInset));
+        if (capAttribute.Length > 0)
+        {
+            CollectCapMarks(markBackCaps);
+            GeometryFaceMarks.Add(target, capAttribute, CollectionsMarshal.AsSpan(_capMarks));
+        }
+
         target.InvalidateTopologyCaches();
+        if (_bridgeEdges.Count > 0)
+            WriteBridgeEdges(target);
+    }
+
+    /** Caps are flat, so their first normal tells the front from the back. */
+    private void CollectCapMarks(bool back)
+    {
+        _capMarks.Clear();
+        for (var face = 0; face < _isSide.Count; face++)
+        {
+            var isCap = _isSide[face] <= 0 && _normals[_faceOffsets[face]].Z < 0 == back;
+            _capMarks.Add(isCap ? 1 : 0);
+        }
+    }
+
+    /// <summary>Marks the slits of polygon caps, so other ops can tell them from the outline.</summary>
+    private void WriteBridgeEdges(Geometry target)
+    {
+        var edges = target.Edges.Edges;
+        if (edges.Length == 0)
+            return;
+
+        var isBridge = target.Attributes.GetOrCreate<float>(GeometryAttributeNames.IsBridge, AttributeDomain.Edge, edges.Length).Values;
+        for (var index = 0; index < edges.Length; index++)
+        {
+            var edge = edges[index];
+            isBridge[index] = _bridgeEdges.Contains((Math.Min(edge.PointA, edge.PointB), Math.Max(edge.PointA, edge.PointB))) ? 1 : 0;
+        }
     }
 
     /// <summary>
@@ -195,76 +250,52 @@ internal sealed class CurveSolidBuilder
         for (var index = 0; index < _corners.Count; index++)
             _corners[index] = _pointRemap[_corners[index]];
 
-        for (var index = 0; index < _curvePointHandles.Count; index++)
-        {
-            var (point, handleIn, handleOut) = _curvePointHandles[index];
-            _curvePointHandles[index] = (_pointRemap[point], handleIn, handleOut);
-        }
+        if (_bridgeEdges.Count == 0)
+            return;
+
+        // The remap keeps the order of the points, so the smaller index stays first
+        var bridges = new List<(int, int)>(_bridgeEdges);
+        _bridgeEdges.Clear();
+        foreach (var (a, b) in bridges)
+            _bridgeEdges.Add((_pointRemap[a], _pointRemap[b]));
     }
 
     private int[] _pointRemap = [];
 
+    /// <param name="depth">Extrudes towards +Z from the curves, or towards -Z if negative. The front cap always faces +Z.</param>
+    /// <param name="selection">Selection of primitives: only selected curves become faces.</param>
     public void BuildPart(Geometry geometry, Geometry.CurveEnumerable curveViews, int primitiveStart, int primitiveEnd, float tolerance, float depth,
                           float bevel, int bevelSegments, float weight, bool flatShading, float smoothAngle, bool front, bool back, bool sides,
-                          WindingRule windingRule, bool keepCurves, Vector3 pivot, int id, int seed, float inset = 0, bool constrainedDelaunay = false)
+                          WindingRule windingRule, int partIndex, Vector3 pivot, int id, int seed, float inset = 0, bool constrainedDelaunay = false,
+                          GeometrySelection? selection = null)
     {
         var partStart = _faceOffsets.Count - 1;
         var pointStart = _positions.Count;
         _carriesAttributes = HasAttributesToCarry(geometry);
         _samples.Clear();
         BuildFaces(geometry, curveViews, primitiveStart, primitiveEnd, tolerance, depth, bevel, bevelSegments, weight, flatShading, smoothAngle,
-                   front, back, sides, windingRule, inset, constrainedDelaunay);
+                   front, back, sides, windingRule, inset, constrainedDelaunay, selection);
         if (_carriesAttributes)
             MapToSamples(pointStart, partStart);
 
-        if (keepCurves)
-            AppendCurves(geometry, curveViews, primitiveStart, primitiveEnd);
-
         var primitiveCount = _faceOffsets.Count - 1 - partStart;
-        if (primitiveCount > 0)
-            _parts.Add(new PrimitivePart(partStart, primitiveCount, pivot, id, seed));
-    }
+        if (primitiveCount == 0)
+            return;
 
-    /// <summary>Copies the part's curve primitives after its polygons, with their handles; other curve attributes are dropped.</summary>
-    private void AppendCurves(Geometry geometry, Geometry.CurveEnumerable curveViews, int primitiveStart, int primitiveEnd)
-    {
-        for (var primitive = primitiveStart; primitive < primitiveEnd; primitive++)
-        {
-            if (geometry.PrimitiveKind[primitive] != PrimitiveKinds.Curve)
-                continue;
-
-            PadPolygonKinds(_faceOffsets.Count - 1);
-            var curve = curveViews[primitive];
-            for (var index = 0; index < curve.VertexCount; index++)
-            {
-                var position = curve.GetPosition(index);
-                if (_carriesAttributes)
-                    _pointSources.Add(new PointSource(curve.GetPointIndex(index), curve.GetPointIndex(index), 0));
-
-                _curvePointHandles.Add((_positions.Count, curve.GetHandleInPosition(index) - position, curve.GetHandleOutPosition(index) - position));
-                _corners.Add(_positions.Count);
-                _normals.Add(Vector3.Zero);
-                _positions.Add(position);
-            }
-
-            _faceOffsets.Add(_corners.Count);
-            _isSide.Add(0);
-            _isInset.Add(0);
-            if (_carriesAttributes)
-                _primitiveSources.Add(primitive);
-
-            _kinds.Add(PrimitiveKinds.Curve);
-            _closed.Add(curve.IsClosed);
-        }
+        _parts.Add(new PrimitivePart(partStart, primitiveCount, pivot, id, seed));
+        PartSources.Add(partIndex);
     }
 
     /// <summary>
     /// Point and primitive attributes of the curves are carried over: each output point blends the two curve points of
-    /// the segment its nearest flattened sample lies on, wall faces copy their curve's primitive attributes, caps get
-    /// zero. Handles, normals and IsSide are written by the builder itself.
+    /// the segment its nearest flattened sample lies on, faces copy the primitive attributes of their
+    /// curve, and caps between several curves those of the largest one. Handles, normals and the marks are written by the builder itself.
     /// </summary>
-    private void CarryAttributes(Geometry source, Geometry target)
+    private void CarryAttributes(Geometry source, Geometry target, string sideAttribute, string insetAttribute, string capAttribute)
     {
+        _markAttributes[0] = sideAttribute;
+        _markAttributes[1] = insetAttribute;
+        _markAttributes[2] = capAttribute;
         _pointStencil.Clear();
         foreach (var pointSource in _pointSources)
         {
@@ -273,9 +304,9 @@ internal sealed class CurveSolidBuilder
                 continue;
 
             var w = pointSource.W;
-            PushPair(pointSource.A, pointSource.B, pointSource.T, 1 - w);
+            PushPair(_pointStencil, pointSource.A, pointSource.B, pointSource.T, 1 - w);
             if (w > 0)
-                PushPair(pointSource.C, pointSource.D, pointSource.U, w);
+                PushPair(_pointStencil, pointSource.C, pointSource.D, pointSource.U, w);
         }
 
         _primitiveStencil.Clear();
@@ -287,27 +318,65 @@ internal sealed class CurveSolidBuilder
                 _primitiveStencil.Begin();
         }
 
+        if (CarryVertexAttributes)
+            CarryVertexAttributesByPoint(source, target);
+
         _pointStencil.Apply(source.Attributes, target.Attributes, AttributeDomain.Point, _builderPointAttributes);
-        _primitiveStencil.Apply(source.Attributes, target.Attributes, AttributeDomain.Primitive, _builderPrimitiveAttributes);
+        _primitiveStencil.Apply(source.Attributes, target.Attributes, AttributeDomain.Primitive, _markAttributes);
     }
 
-    private void PushPair(int a, int b, float t, float weight)
+    /// <summary>Curves have one vertex per point, so the vertices blend like the points they belong to.</summary>
+    private void CarryVertexAttributesByPoint(Geometry source, Geometry target)
     {
-        _pointStencil.Push(a, (1 - t) * weight);
-        if (t > 0)
-            _pointStencil.Push(b, t * weight);
+        if (_vertexByPoint.Length < source.PointCount)
+            _vertexByPoint = new int[source.PointCount];
+
+        for (var primitive = 0; primitive < source.PrimitiveCount; primitive++)
+        {
+            if (source.PrimitiveKind[primitive] != PrimitiveKinds.Curve)
+                continue;
+
+            for (var vertex = source.PrimitiveVertexOffsets[primitive]; vertex < source.PrimitiveVertexOffsets[primitive + 1]; vertex++)
+                _vertexByPoint[source.VertexPoints[vertex]] = vertex;
+        }
+
+        _vertexStencil.Clear();
+        foreach (var point in _corners)
+        {
+            _vertexStencil.Begin();
+            var pointSource = _pointSources[point];
+            if (pointSource.A < 0)
+                continue;
+
+            var w = pointSource.W;
+            PushPair(_vertexStencil, _vertexByPoint[pointSource.A], _vertexByPoint[pointSource.B], pointSource.T, 1 - w);
+            if (w > 0)
+                PushPair(_vertexStencil, _vertexByPoint[pointSource.C], _vertexByPoint[pointSource.D], pointSource.U, w);
+        }
+
+        _vertexStencil.Apply(source.Attributes, target.Attributes, AttributeDomain.Vertex, _builderPointAttributes);
     }
 
-    /** Only point and primitive attributes besides the ones the builder writes are carried; without any the bookkeeping is skipped. */
-    private static bool HasAttributesToCarry(Geometry geometry)
+    private static void PushPair(GeometryAttributeStencil stencil, int a, int b, float t, float weight)
+    {
+        stencil.Push(a, (1 - t) * weight);
+        if (t > 0)
+            stencil.Push(b, t * weight);
+    }
+
+    /** Without attributes to carry the bookkeeping is skipped. */
+    private bool HasAttributesToCarry(Geometry geometry)
     {
         for (var index = 0; index < geometry.Attributes.Count; index++)
         {
             var attribute = geometry.Attributes[index];
-            if (attribute.Domain == AttributeDomain.Primitive && !IsBuilderAttribute(attribute.Name, _builderPrimitiveAttributes))
+            if (attribute.Domain == AttributeDomain.Primitive)
                 return true;
 
             if (attribute.Domain == AttributeDomain.Point && !IsBuilderAttribute(attribute.Name, _builderPointAttributes))
+                return true;
+
+            if (CarryVertexAttributes && attribute.Domain == AttributeDomain.Vertex && !IsBuilderAttribute(attribute.Name, _builderPointAttributes))
                 return true;
         }
 
@@ -404,17 +473,52 @@ internal sealed class CurveSolidBuilder
 
         _interiorCapPoints.Clear();
 
+        CollectCurveSizes();
         for (var face = faceStart; face < _faceOffsets.Count - 1; face++)
         {
-            if (_isSide[face] <= 0)
+            // Polygon caps start with a corner of their outline
+            var isTriangulatedCap = _isSide[face] <= 0 && !UsePolygonCaps;
+            _primitiveSources.Add(isTriangulatedCap ? FindLargestCurve(face) : FindNearestCurve(_faceOffsets[face]));
+        }
+    }
+
+    private int FindNearestCurve(int corner)
+    {
+        var position = _positions[_corners[corner]];
+        var segment = FindNearestSegment(new Vector2(position.X, position.Y), out _, out _);
+        return segment >= 0 ? _samples[segment].Primitive : -1;
+    }
+
+    /** The triangles of a cap touch its outline and its holes. The outline is the largest, so it decides for all of them. */
+    private int FindLargestCurve(int face)
+    {
+        var largest = -1;
+        for (var corner = _faceOffsets[face]; corner < _faceOffsets[face + 1]; corner++)
+        {
+            var curve = FindNearestCurve(corner);
+            if (curve >= 0 && (largest < 0 || _curveSizes[curve] > _curveSizes[largest]))
+                largest = curve;
+        }
+
+        return largest;
+    }
+
+    /** The bounds of each sampled curve, as the length of their diagonal. */
+    private void CollectCurveSizes()
+    {
+        _curveSizes.Clear();
+        for (var start = 0; start < _samples.Count;)
+        {
+            var primitive = _samples[start].Primitive;
+            var min = _samples[start].Position;
+            var max = min;
+            for (; start < _samples.Count && _samples[start].Primitive == primitive; start++)
             {
-                _primitiveSources.Add(-1);
-                continue;
+                min = Vector2.Min(min, _samples[start].Position);
+                max = Vector2.Max(max, _samples[start].Position);
             }
 
-            var first = _positions[_corners[_faceOffsets[face]]];
-            var segment = FindNearestSegment(new Vector2(first.X, first.Y), out _, out _);
-            _primitiveSources.Add(segment >= 0 ? _samples[segment].Primitive : -1);
+            _curveSizes[primitive] = Vector2.Distance(min, max);
         }
     }
 
@@ -601,7 +705,9 @@ internal sealed class CurveSolidBuilder
     }
 
     private static readonly string[] _builderPointAttributes = [GeometryAttributeNames.HandleIn, GeometryAttributeNames.HandleOut, GeometryAttributeNames.Normal];
-    private static readonly string[] _builderPrimitiveAttributes = [GeometryAttributeNames.IsSide, GeometryAttributeNames.IsInset];
+
+    /** Written by the builder itself, so not carried over; unused ones are empty. */
+    private readonly string[] _markAttributes = new string[3];
 
     private const float OnOutlineDistanceSquared = 1e-5f * 1e-5f;
 
@@ -610,30 +716,28 @@ internal sealed class CurveSolidBuilder
     private readonly List<Sample> _samples = [];
     private readonly List<PointSource> _pointSources = [];
     private readonly List<int> _primitiveSources = [];
+    private readonly Dictionary<int, float> _curveSizes = [];
     private readonly Dictionary<(long, long), List<int>> _segmentGrid = [];
     private float _segmentCellSize = 1;
     private readonly GeometryAttributeStencil _pointStencil = new();
     private readonly GeometryAttributeStencil _primitiveStencil = new();
-
-    /** Faces are added without a kind; everything up to <paramref name="primitiveCount"/> not yet tagged is a closed polygon. */
-    private void PadPolygonKinds(int primitiveCount)
-    {
-        while (_kinds.Count < primitiveCount)
-        {
-            _kinds.Add(PrimitiveKinds.Polygon);
-            _closed.Add(true);
-        }
-    }
+    private readonly GeometryAttributeStencil _vertexStencil = new();
+    private int[] _vertexByPoint = [];
 
     private void BuildFaces(Geometry geometry, Geometry.CurveEnumerable curveViews, int primitiveStart, int primitiveEnd, float tolerance, float depth,
                             float bevel, int bevelSegments, float weight, bool flatShading, float smoothAngle, bool front, bool back, bool sides,
-                            WindingRule windingRule, float inset, bool constrainedDelaunay)
+                            WindingRule windingRule, float inset, bool constrainedDelaunay, GeometrySelection? selection)
     {
         // Flatten the part's closed curves into 2D loops
+        var heightSum = 0.0;
+        var heightCount = 0;
         _loops.Clear();
         for (var primitive = primitiveStart; primitive < primitiveEnd; primitive++)
         {
             if (geometry.PrimitiveKind[primitive] != PrimitiveKinds.Curve || !geometry.PrimitiveClosed[primitive])
+                continue;
+
+            if (selection != null && !selection.IsSelected(primitive))
                 continue;
 
             var loop = new List<Vector2>();
@@ -643,6 +747,8 @@ internal sealed class CurveSolidBuilder
                 RecordSamples(curveViews[primitive], primitive);
             foreach (var p in _scratch)
             {
+                heightSum += p.Z;
+                heightCount++;
                 if (loop.Count == 0 || Vector2.DistanceSquared(loop[^1], new Vector2(p.X, p.Y)) > 1e-12f)
                     loop.Add(new Vector2(p.X, p.Y));
             }
@@ -679,16 +785,18 @@ internal sealed class CurveSolidBuilder
             OrientLoops();
         }
 
-        _usesLattice = Lattice > 0 && bevel <= 0;
-        if (Lattice > 0 && bevel > 0)
-            LatticeIssue = "Lattice is ignored with a bevel.";
+        _usesLattice = Lattice > 0 && bevel <= 0 && !UsePolygonCaps;
+        if (Lattice > 0 && !_usesLattice)
+            LatticeIssue = UsePolygonCaps ? "Lattice is ignored with polygon caps." : "Lattice is ignored with a bevel.";
 
         // Checked before the outline is split at the grid lines: a tiny cell would add millions of points per segment
         if (_usesLattice && !HasAcceptableLatticeSize(Lattice))
             _usesLattice = false;
 
+        var frontHeight = MathF.Max(depth, 0) + (KeepHeight ? (float)(heightSum / heightCount) : 0);
+        depth = MathF.Abs(depth);
         var hasWalls = sides && depth > 0;
-        var profile = BuildProfile(depth, bevel, bevelSegments, hasWalls);
+        var profile = BuildProfile(frontHeight, depth, bevel, bevelSegments, hasWalls);
         var useInset = inset > 1e-6f && front && !hasWalls;
         _capBoundaryIsInset = false;
         if (useInset)
@@ -715,48 +823,78 @@ internal sealed class CurveSolidBuilder
         }
 
         // Caps and walls share the ring points, so the solid closes without a weld
-        if (front)
+        if (UsePolygonCaps)
+            AddPolygonCaps(front, back && depth > 0, profile.Count - 1);
+        else if (front)
             AddCap(ringIndex: 0, windingRule, flip: false, constrainedDelaunay);
 
-        if (back && depth > 0)
+        if (back && depth > 0 && !UsePolygonCaps)
             AddCap(ringIndex: profile.Count - 1, windingRule, flip: true, constrainedDelaunay);
 
         if (hasWalls)
             AddWalls(profile, flatShading, MathF.Cos(smoothAngle * MathF.PI / 180f));
     }
 
-    /// <summary>Profile of the extrusion as (inset, z) samples from the front cap to the back cap.</summary>
-    private List<(float Inset, float Z)> BuildProfile(float depth, float bevel, int segments, bool hasWalls)
+    /// <summary>Profile of the extrusion as (inset, z) samples from the front cap down to the back cap.</summary>
+    private List<(float Inset, float Z)> BuildProfile(float frontHeight, float depth, float bevel, int segments, bool hasWalls)
     {
         _profile.Clear();
+        var backHeight = frontHeight - depth;
         if (!hasWalls)
         {
-            _profile.Add((0, 0));
-            _profile.Add((0, -depth));
+            _profile.Add((0, frontHeight));
+            _profile.Add((0, backHeight));
             return _profile;
         }
 
-        if (bevel <= 0)
+        // Quarter circles at both ends: inset shrinks from bevel to 0 while z goes from the cap to the wall
+        if (bevel > 0)
         {
-            _profile.Add((0, 0));
-            _profile.Add((0, -depth));
-            return _profile;
+            for (var i = 0; i < segments; i++)
+            {
+                var angle = i / (float)segments * MathF.PI * 0.5f;
+                _profile.Add((bevel * (1 - MathF.Sin(angle)), frontHeight - bevel * (1 - MathF.Cos(angle))));
+            }
         }
 
-        // Quarter circles at both ends: inset shrinks from bevel to 0 while z goes from 0 to -bevel
-        for (var i = 0; i <= segments; i++)
-        {
-            var angle = i / (float)segments * MathF.PI * 0.5f;
-            _profile.Add((bevel * (1 - MathF.Sin(angle)), -bevel * (1 - MathF.Cos(angle))));
-        }
+        AddWallProfile(frontHeight - bevel, backHeight + bevel, depth * MinWallSegmentShare);
 
-        for (var i = segments; i >= 0; i--)
+        if (bevel > 0)
         {
-            var angle = i / (float)segments * MathF.PI * 0.5f;
-            _profile.Add((bevel * (1 - MathF.Sin(angle)), -depth + bevel * (1 - MathF.Cos(angle))));
+            for (var i = segments - 1; i >= 0; i--)
+            {
+                var angle = i / (float)segments * MathF.PI * 0.5f;
+                _profile.Add((bevel * (1 - MathF.Sin(angle)), backHeight + bevel * (1 - MathF.Cos(angle))));
+            }
         }
 
         return _profile;
+    }
+
+    /// <summary>
+    /// The straight part of the walls, split into <see cref="WallSegments"/>. Rings closer than
+    /// <paramref name="minDistance"/> are left out: their faces would have no area, and leaving out only the faces would
+    /// open the solid.
+    /// </summary>
+    private void AddWallProfile(float top, float bottom, float minDistance)
+    {
+        _profile.Add((0, top));
+        var length = top - bottom;
+        if (length < minDistance)
+            return;
+
+        var previous = top;
+        for (var ring = WallSegments - 1; ring > 0; ring--)
+        {
+            var z = bottom + length * MathUtils.ApplyGainAndBias(ring / (float)WallSegments, WallGainAndBias.X, WallGainAndBias.Y);
+            if (previous - z < minDistance || z - bottom < minDistance)
+                continue;
+
+            _profile.Add((0, z));
+            previous = z;
+        }
+
+        _profile.Add((0, bottom));
     }
 
     /// <summary>
@@ -1150,7 +1288,7 @@ internal sealed class CurveSolidBuilder
         for (var i = 0; i < _loops.Count; i++)
         {
             var loop = _loops[i];
-            var probe = loop[0];
+            var probe = GetProbePoint(loop);
             var depth = 0;
             for (var j = 0; j < _loops.Count; j++)
             {
@@ -1163,6 +1301,29 @@ internal sealed class CurveSolidBuilder
             if (ccw != wantCcw)
                 loop.Reverse();
         }
+    }
+
+    /// <summary>
+    /// Middle of the longest edge, to test which loops are around this one. Resolved loops can touch, but only at points,
+    /// so a corner may lie on another loop.
+    /// </summary>
+    private static Vector2 GetProbePoint(List<Vector2> loop)
+    {
+        var probe = loop[0];
+        var longest = 0f;
+        for (var index = 0; index < loop.Count; index++)
+        {
+            var a = loop[index];
+            var b = loop[(index + 1) % loop.Count];
+            var length = Vector2.DistanceSquared(a, b);
+            if (length <= longest)
+                continue;
+
+            longest = length;
+            probe = (a + b) * 0.5f;
+        }
+
+        return probe;
     }
 
     private static float SignedArea(List<Vector2> loop)
@@ -1254,6 +1415,243 @@ internal sealed class CurveSolidBuilder
 
             _loopRings.Add(ids);
         }
+    }
+
+    /// <summary>
+    /// One polygon per outline and cap, with the holes spliced in. Both caps use the same slits. An island inside a
+    /// hole is an outline of its own.
+    /// </summary>
+    private void AddPolygonCaps(bool front, bool back, int backRing)
+    {
+        if (!front && !back)
+            return;
+
+        for (var outer = 0; outer < _loops.Count; outer++)
+        {
+            if (SignedArea(_loops[outer]) <= 0)
+                continue;
+
+            _cutLoops.Clear();
+            _cutLoops.Add(outer);
+            _openHoles.Clear();
+            for (var hole = 0; hole < _loops.Count; hole++)
+            {
+                if (SignedArea(_loops[hole]) >= 0 || FindOutline(hole) != outer)
+                    continue;
+
+                _cutLoops.Add(hole);
+                _openHoles.Add(hole);
+            }
+
+            _contour.Clear();
+            for (var index = 0; index < _loops[outer].Count; index++)
+                _contour.Add((outer, index));
+
+            SpliceHoles();
+            if (front)
+                AddPolygonCap(ringIndex: 0, flip: false);
+
+            if (back)
+                AddPolygonCap(backRing, flip: true);
+        }
+    }
+
+    /// <summary>The smallest counter-clockwise loop around a hole, or -1.</summary>
+    private int FindOutline(int hole)
+    {
+        var outline = -1;
+        var smallestArea = float.MaxValue;
+        var probe = GetProbePoint(_loops[hole]);
+        for (var candidate = 0; candidate < _loops.Count; candidate++)
+        {
+            var area = SignedArea(_loops[candidate]);
+            if (area <= 0 || area >= smallestArea)
+                continue;
+
+            if (!Contains(_loops[candidate], probe))
+                continue;
+
+            smallestArea = area;
+            outline = candidate;
+        }
+
+        return outline;
+    }
+
+    /// <summary>
+    /// Connects every hole to the contour at the closest pair of points whose connection crosses no outline. A hole can
+    /// be surrounded by others, so holes without such a pair wait until the others are part of the contour.
+    /// </summary>
+    private void SpliceHoles()
+    {
+        while (_openHoles.Count > 0)
+        {
+            var splicedAny = false;
+            for (var index = 0; index < _openHoles.Count; index++)
+            {
+                if (!TryFindBridge(_openHoles[index], out var contourIndex, out var holeIndex))
+                    continue;
+
+                Splice(_openHoles[index], contourIndex, holeIndex);
+                _openHoles.RemoveAt(index);
+                index--;
+                splicedAny = true;
+            }
+
+            if (splicedAny)
+                continue;
+
+            // Only outlines that cross each other, e.g. folded by a large bevel, leave no free connection
+            FindClosestPair(_openHoles[0], onlyFree: false, out var closestContourIndex, out var closestHoleIndex);
+            Splice(_openHoles[0], closestContourIndex, closestHoleIndex);
+            _openHoles.RemoveAt(0);
+        }
+    }
+
+    private bool TryFindBridge(int hole, out int contourIndex, out int holeIndex)
+    {
+        // The closest pair is nearly always free, and testing only that one is much faster
+        FindClosestPair(hole, onlyFree: false, out contourIndex, out holeIndex);
+        return IsFreeBridge(contourIndex, hole, holeIndex) || FindClosestPair(hole, onlyFree: true, out contourIndex, out holeIndex);
+    }
+
+    private bool FindClosestPair(int hole, bool onlyFree, out int contourIndex, out int holeIndex)
+    {
+        contourIndex = 0;
+        holeIndex = 0;
+        var found = false;
+        var closest = float.MaxValue;
+        var holeCount = _loops[hole].Count;
+        for (var i = 0; i < _contour.Count; i++)
+        {
+            var position = GetCapPosition(_contour[i].Loop, _contour[i].Index);
+            for (var j = 0; j < holeCount; j++)
+            {
+                var distance = Vector2.DistanceSquared(position, GetCapPosition(hole, j));
+                if (distance >= closest || (onlyFree && !IsFreeBridge(i, hole, j)))
+                    continue;
+
+                closest = distance;
+                contourIndex = i;
+                holeIndex = j;
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>Whether a connection starts into the solid at both ends and touches no other edge.</summary>
+    private bool IsFreeBridge(int contourIndex, int hole, int holeIndex)
+    {
+        var from = _contour[contourIndex];
+        var a = GetCapPosition(from.Loop, from.Index);
+        var b = GetCapPosition(hole, holeIndex);
+        if (a == b)
+            return true;
+
+        var previous = _contour[(contourIndex + _contour.Count - 1) % _contour.Count];
+        var next = _contour[(contourIndex + 1) % _contour.Count];
+        var holeCount = _loops[hole].Count;
+        if (!StartsInside(GetCapPosition(previous.Loop, previous.Index), a, GetCapPosition(next.Loop, next.Index), b)
+            || !StartsInside(GetCapPosition(hole, (holeIndex + holeCount - 1) % holeCount), b, GetCapPosition(hole, (holeIndex + 1) % holeCount), a))
+            return false;
+
+        foreach (var loop in _cutLoops)
+        {
+            var count = _loops[loop].Count;
+            for (var index = 0; index < count; index++)
+            {
+                if (Touches(a, b, GetCapPosition(loop, index), GetCapPosition(loop, (index + 1) % count)))
+                    return false;
+            }
+        }
+
+        // The slits of the holes spliced so far
+        for (var index = 0; index < _contour.Count; index++)
+        {
+            var start = _contour[index];
+            var end = _contour[(index + 1) % _contour.Count];
+            if (start.Loop != end.Loop && Touches(a, b, GetCapPosition(start.Loop, start.Index), GetCapPosition(end.Loop, end.Index)))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Whether the direction from a corner to a target lies in the solid, on the left of both edges.</summary>
+    private static bool StartsInside(Vector2 previous, Vector2 corner, Vector2 next, Vector2 target)
+    {
+        if (Turn(previous, corner, next) >= 0)
+            return Turn(corner, target, previous) > 0 && Turn(target, corner, next) > 0;
+
+        return !(Turn(corner, target, next) >= 0 && Turn(target, corner, previous) >= 0);
+    }
+
+    /// <summary>Whether two segments share a point; segments with a common end don't count.</summary>
+    private static bool Touches(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+    {
+        if (a == c || a == d || b == c || b == d)
+            return false;
+
+        if (MathF.Max(a.X, b.X) < MathF.Min(c.X, d.X) || MathF.Max(c.X, d.X) < MathF.Min(a.X, b.X)
+            || MathF.Max(a.Y, b.Y) < MathF.Min(c.Y, d.Y) || MathF.Max(c.Y, d.Y) < MathF.Min(a.Y, b.Y))
+            return false;
+
+        return Turn(a, b, c) * Turn(a, b, d) <= 0 && Turn(c, d, a) * Turn(c, d, b) <= 0;
+    }
+
+    /// <summary>Positive if the path a, b, c turns left.</summary>
+    private static double Turn(Vector2 a, Vector2 b, Vector2 c)
+    {
+        return ((double)b.X - a.X) * ((double)c.Y - a.Y) - ((double)b.Y - a.Y) * ((double)c.X - a.X);
+    }
+
+    private void Splice(int hole, int contourIndex, int holeIndex)
+    {
+        var count = _loops[hole].Count;
+        _contourInsert.Clear();
+        for (var step = 0; step <= count; step++)
+            _contourInsert.Add((hole, (holeIndex + step) % count));
+
+        _contourInsert.Add(_contour[contourIndex]);
+        _contour.InsertRange(contourIndex + 1, _contourInsert);
+    }
+
+    private void AddPolygonCap(int ringIndex, bool flip)
+    {
+        var normal = flip ? -Vector3.UnitZ : Vector3.UnitZ;
+        var count = _contour.Count;
+        for (var step = 0; step < count; step++)
+        {
+            var index = flip ? count - 1 - step : step;
+            var current = _contour[index];
+            var next = _contour[(index + 1) % count];
+            var point = GetRingPoint(current.Loop, current.Index, ringIndex);
+            var nextPoint = GetRingPoint(next.Loop, next.Index, ringIndex);
+
+            // A hole that touches its outline shares the point and needs no slit
+            if (point == nextPoint)
+                continue;
+
+            if (current.Loop != next.Loop)
+                _bridgeEdges.Add((Math.Min(point, nextPoint), Math.Max(point, nextPoint)));
+
+            _corners.Add(point);
+            _normals.Add(normal);
+        }
+
+        _faceOffsets.Add(_corners.Count);
+        _isSide.Add(0);
+        _isInset.Add(0);
+    }
+
+    private int GetRingPoint(int loop, int index, int ringIndex) => _loopRings[loop][ringIndex * _loops[loop].Count + index];
+
+    private Vector2 GetCapPosition(int loop, int index)
+    {
+        var position = _positions[GetRingPoint(loop, index, 0)];
+        return new Vector2(position.X, position.Y);
     }
 
     private void AddCap(int ringIndex, WindingRule windingRule, bool flip, bool constrainedDelaunay)
@@ -2105,6 +2503,19 @@ internal sealed class CurveSolidBuilder
     /** Inset corners closer than this fraction of the width after the inset are welded. */
     private const float InsetCollapseWeldFactor = 1e-3f;
 
+    /** Wall rings closer than this share of the depth are left out. */
+    private const float MinWallSegmentShare = 1e-5f;
+
+    /** Outline of the polygon cap being built as (loop, point); an edge between two loops is a slit. */
+    private readonly List<(int Loop, int Index)> _contour = [];
+
+    private readonly List<(int Loop, int Index)> _contourInsert = [];
+    private readonly List<int> _cutLoops = [];
+    private readonly List<int> _openHoles = [];
+
+    /** Point pairs of the slits, the smaller index first. */
+    private readonly HashSet<(int A, int B)> _bridgeEdges = [];
+
     private bool _usesLattice;
     private bool _capBoundaryIsInset;
     private readonly StraightSkeletonInset _skeleton = new();
@@ -2132,8 +2543,6 @@ internal sealed class CurveSolidBuilder
     private readonly List<int> _faceOffsets = [];
     private readonly List<float> _isSide = [];
     private readonly List<float> _isInset = [];
+    private readonly List<float> _capMarks = [];
     private readonly List<PrimitivePart> _parts = [];
-    private readonly List<PrimitiveKinds> _kinds = [];
-    private readonly List<bool> _closed = [];
-    private readonly List<(int Point, Vector3 HandleIn, Vector3 HandleOut)> _curvePointHandles = [];
 }
